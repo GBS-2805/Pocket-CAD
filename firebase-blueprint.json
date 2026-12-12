@@ -1,0 +1,80 @@
+{
+  "entities": {
+    "CadProject": {
+      "title": "CAD Project",
+      "description": "A user-owned 3D CAD studio scene containing solids, 2D sketches, viewport shading state, and server timestamps.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Google user UID owning this project."
+        },
+        "name": {
+          "type": "string",
+          "description": "Human-readable project name (1 to 80 characters)."
+        },
+        "shadingMode": {
+          "type": "string",
+          "enum": ["matcap", "shaded", "wireframe", "xray"],
+          "description": "Active viewport rendering style."
+        },
+        "matcapPreset": {
+          "type": "string",
+          "enum": [
+            "titanium", "chrome", "brass", "copper",
+            "clay", "studio_clay", "putty",
+            "obsidian", "silicone", "neoprene",
+            "porcelain", "cobalt", "emerald"
+          ],
+          "description": "Studio matcap material preset."
+        },
+        "gridSnap": {
+          "type": "boolean",
+          "description": "Whether grid snapping is active."
+        },
+        "orthographic": {
+          "type": "boolean",
+          "description": "Whether orthographic camera projection is active."
+        },
+        "objectCount": {
+          "type": "integer",
+          "description": "Number of CAD objects in the scene (0 to 100)."
+        },
+        "objects": {
+          "type": "array",
+          "description": "Bounded list of serialized CAD solids and 2D sketch descriptors."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() at creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on every save."
+        }
+      },
+      "required": [
+        "userId",
+        "name",
+        "shadingMode",
+        "matcapPreset",
+        "gridSnap",
+        "orthographic",
+        "objectCount",
+        "objects",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/projects/{projectId}": {
+      "schema": {
+        "$ref": "#/entities/CadProject"
+      },
+      "description": "User-scoped CAD projects synced across devices."
+    }
+  }
+}

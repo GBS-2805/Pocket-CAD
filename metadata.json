@@ -1,0 +1,6 @@
+{
+  "name": "Formia",
+  "description": "Plasticity-style dark-first 3D CAD studio for Android with direct modeling, Matcap shading, OBJ/STL export, and cloud project sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

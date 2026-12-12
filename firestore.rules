@@ -1,0 +1,94 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny all by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidShadingMode(mode) {
+      return mode is string && mode in ['matcap', 'shaded', 'wireframe', 'xray'];
+    }
+
+    function isValidMatcapPreset(preset) {
+      return preset is string && preset in [
+        'titanium', 'chrome', 'brass', 'copper',
+        'clay', 'studio_clay', 'putty',
+        'obsidian', 'silicone', 'neoprene',
+        'porcelain', 'cobalt', 'emerald'
+      ];
+    }
+
+    function isValidCadProject(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             isValidShadingMode(data.shadingMode) &&
+             isValidMatcapPreset(data.matcapPreset) &&
+             data.gridSnap is bool &&
+             data.orthographic is bool &&
+             data.objectCount is int && data.objectCount >= 0 && data.objectCount <= 100 &&
+             data.objects is list && data.objects.size() <= 100 &&
+             data.objects.size() == data.objectCount &&
+             (data.objects.size() == 0 || data.objects[0] is map);
+    }
+
+    match /users/{userId}/projects/{projectId} {
+      allow get: if isOwner(userId) && isValidId(projectId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(projectId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'userId', 'name', 'shadingMode', 'matcapPreset',
+                         'gridSnap', 'orthographic', 'objectCount', 'objects',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'name', 'shadingMode', 'matcapPreset',
+                         'gridSnap', 'orthographic', 'objectCount', 'objects',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp &&
+                       incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time &&
+                       isValidCadProject(incoming());
+
+      allow update: if isOwner(userId) &&
+                       isValidId(projectId) &&
+                       isValidCadProject(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time &&
+                       (
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly(['shadingMode', 'matcapPreset', 'gridSnap', 'orthographic', 'updatedAt']) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'shadingMode', 'matcapPreset', 'gridSnap', 'orthographic', 'objectCount', 'objects', 'updatedAt'])
+                       );
+
+      allow delete: if isOwner(userId) && isValidId(projectId);
+    }
+  }
+}
