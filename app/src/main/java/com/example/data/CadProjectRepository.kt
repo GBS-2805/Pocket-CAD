@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import java.util.UUID
 
 class CadProjectRepository(
     private val db: FirebaseFirestore,
@@ -28,12 +29,19 @@ class CadProjectRepository(
         )
     )
 
+    companion object {
+        const val MAX_SCENE_OBJECTS = 500
+    }
+
     private fun requireUserId(expectedUserId: String): String {
         val uid = auth.currentUser?.uid
             ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
         check(uid == expectedUserId) { "Signed-in user changed; refusing cross-user Firestore operation." }
         return uid
     }
+
+    private fun generateRevision(): String =
+        UUID.randomUUID().toString().replace("-", "").take(24)
 
     fun observeProjects(userId: String): Flow<List<CadProject>> = flow {
         val uid = requireUserId(userId)
@@ -88,6 +96,40 @@ class CadProjectRepository(
         )
     }
 
+    suspend fun loadProjectObjects(userId: String, project: CadProject): Result<List<CadObjectDescriptor>> {
+        if (project.chunkCount <= 0) {
+            return Result.success(project.parsedObjects())
+        }
+        val uid = requireUserId(userId)
+        require(project.id.isNotBlank()) { "Project ID must not be blank" }
+        val chunksPath = "users/$uid/projects/${project.id}/chunks"
+        return try {
+            val snap = db.collection("users").document(uid)
+                .collection("projects").document(project.id)
+                .collection("chunks")
+                .orderBy("chunkIndex")
+                .get()
+                .await()
+            val orderedPayloads = snap.documents
+                .sortedBy { it.getLong("chunkIndex") ?: Long.MAX_VALUE }
+                .mapNotNull { it.getString("payload") }
+            if (orderedPayloads.size < project.chunkCount) {
+                return Result.failure(
+                    IllegalStateException(
+                        "Incomplete cloud scene chunks (${orderedPayloads.size}/${project.chunkCount})."
+                    )
+                )
+            }
+            val decoded = CadSceneCodec.decodeFromChunks(orderedPayloads)
+            Result.success(decoded)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, chunksPath)
+            Result.failure(e)
+        }
+    }
+
     suspend fun createProject(
         userId: String,
         name: String,
@@ -100,10 +142,17 @@ class CadProjectRepository(
         var docPath = "users/$userId/projects"
         return try {
             val uid = requireUserId(userId)
+            if (objects.size > MAX_SCENE_OBJECTS) {
+                return Result.failure(
+                    IllegalArgumentException("Scene exceeds $MAX_SCENE_OBJECTS objects (${objects.size}).")
+                )
+            }
             val safeName = name.trim().take(80).ifBlank { "Untitled Scene" }
-            val boundedObjects = objects.take(100)
             val docRef = db.collection("users").document(uid).collection("projects").document()
             docPath = docRef.path
+            val chunks = CadSceneCodec.encodeToChunks(objects)
+            val revision = generateRevision()
+            val batch = db.batch()
             val payload = mapOf(
                 "userId" to uid,
                 "name" to safeName,
@@ -111,12 +160,28 @@ class CadProjectRepository(
                 "matcapPreset" to matcapPreset.id,
                 "gridSnap" to gridSnap,
                 "orthographic" to orthographic,
-                "objectCount" to boundedObjects.size,
-                "objects" to boundedObjects.map { it.toFirestoreMap() },
+                "objectCount" to objects.size,
+                "chunkCount" to chunks.size,
+                "sceneRevision" to revision,
+                "objects" to emptyList<Map<String, Any>>(),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp(),
             )
-            docRef.set(payload).await()
+            batch.set(docRef, payload)
+            chunks.forEachIndexed { index, chunkPayload ->
+                val chunkRef = docRef.collection("chunks").document("chunk_$index")
+                batch.set(
+                    chunkRef,
+                    mapOf(
+                        "userId" to uid,
+                        "projectId" to docRef.id,
+                        "chunkIndex" to index,
+                        "payload" to chunkPayload,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                )
+            }
+            batch.commit().await()
             Result.success(docRef.id)
         } catch (e: CancellationException) {
             throw e
@@ -159,28 +224,58 @@ class CadProjectRepository(
         gridSnap: Boolean,
         orthographic: Boolean,
         objects: List<CadObjectDescriptor>,
-    ): Result<Unit> {
+        previousChunkCount: Int = 0,
+    ): Result<Pair<String, Int>> {
         var docPath = "users/$userId/projects/$projectId"
         return try {
             val uid = requireUserId(userId)
             require(projectId.isNotBlank()) { "Project ID must not be blank" }
+            if (objects.size > MAX_SCENE_OBJECTS) {
+                return Result.failure(
+                    IllegalArgumentException("Scene exceeds $MAX_SCENE_OBJECTS objects (${objects.size}).")
+                )
+            }
             val safeName = name.trim().take(80).ifBlank { "Untitled Scene" }
-            val boundedObjects = objects.take(100)
             val docRef = db.collection("users").document(uid).collection("projects").document(projectId)
             docPath = docRef.path
-            docRef.update(
+            val chunks = CadSceneCodec.encodeToChunks(objects)
+            val revision = generateRevision()
+            val batch = db.batch()
+            val chunksCol = docRef.collection("chunks")
+
+            chunks.forEachIndexed { index, chunkPayload ->
+                batch.set(
+                    chunksCol.document("chunk_$index"),
+                    mapOf(
+                        "userId" to uid,
+                        "projectId" to projectId,
+                        "chunkIndex" to index,
+                        "payload" to chunkPayload,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                )
+            }
+            for (staleIdx in chunks.size until previousChunkCount.coerceAtMost(CadSceneCodec.MAX_CHUNKS)) {
+                batch.delete(chunksCol.document("chunk_$staleIdx"))
+            }
+
+            batch.update(
+                docRef,
                 mapOf(
                     "name" to safeName,
                     "shadingMode" to shadingMode.id,
                     "matcapPreset" to matcapPreset.id,
                     "gridSnap" to gridSnap,
                     "orthographic" to orthographic,
-                    "objectCount" to boundedObjects.size,
-                    "objects" to boundedObjects.map { it.toFirestoreMap() },
+                    "objectCount" to objects.size,
+                    "chunkCount" to chunks.size,
+                    "sceneRevision" to revision,
+                    "objects" to emptyList<Map<String, Any>>(),
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
-            ).await()
-            Result.success(Unit)
+            )
+            batch.commit().await()
+            Result.success(revision to chunks.size)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -190,6 +285,9 @@ class CadProjectRepository(
     }
 
     suspend fun duplicateProject(userId: String, source: CadProject): Result<String> {
+        val loadedObjects = loadProjectObjects(userId, source).getOrElse { err ->
+            return Result.failure(err)
+        }
         val copyName = "${source.name.take(72)} Copy"
         return createProject(
             userId = userId,
@@ -198,7 +296,7 @@ class CadProjectRepository(
             matcapPreset = source.parsedMatcapPreset(),
             gridSnap = source.gridSnap,
             orthographic = source.orthographic,
-            objects = source.parsedObjects(),
+            objects = loadedObjects,
         )
     }
 
@@ -209,7 +307,13 @@ class CadProjectRepository(
             require(projectId.isNotBlank()) { "Project ID must not be blank" }
             val docRef = db.collection("users").document(uid).collection("projects").document(projectId)
             docPath = docRef.path
-            docRef.delete().await()
+            val chunkSnap = docRef.collection("chunks").get().await()
+            val batch = db.batch()
+            for (chunkDoc in chunkSnap.documents) {
+                batch.delete(chunkDoc.reference)
+            }
+            batch.delete(docRef)
+            batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

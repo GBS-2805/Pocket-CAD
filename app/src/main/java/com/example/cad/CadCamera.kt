@@ -121,8 +121,9 @@ data class CadCamera(
         val denom = dir.dot(normal)
         if (abs(denom) < 1e-4f) return null
         val t = (frame.origin - origin).dot(normal) / denom
-        if (!orthographic && (t < 0.05f || t > 200f)) return null
-        if (orthographic && abs(t) > 500f) return null
+        val maxDist = max(200f, distance * 6f)
+        if (!orthographic && (t < 0.05f || t > maxDist)) return null
+        if (orthographic && abs(t) > max(500f, distance * 8f)) return null
         return origin + dir * t
     }
 

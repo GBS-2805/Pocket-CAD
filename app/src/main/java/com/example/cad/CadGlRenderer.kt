@@ -3,6 +3,8 @@ package com.example.cad
 import android.opengl.GLES30
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.ui.graphics.Color
 import com.example.data.CadKind
 import com.example.data.CadObjectDescriptor
@@ -26,7 +28,9 @@ import kotlin.math.tan
  * analytical Section Cut plane discarding, X-Ray Fresnel blending, scene lights,
  * and crisp dihedral (> 30 deg) crease edges rendered with polygon offset.
  */
-class CadGlRenderer : GLSurfaceView.Renderer {
+class CadGlRenderer(
+    private val onShaderError: (String) -> Unit = {},
+) : GLSurfaceView.Renderer {
 
     data class SceneSnapshot(
         val camera: CadCamera = CadCamera(),
@@ -89,19 +93,30 @@ class CadGlRenderer : GLSurfaceView.Renderer {
     private val viewMatrix = FloatArray(16)
     private val projMatrix = FloatArray(16)
     private val mvpMatrix = FloatArray(16)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile
+    private var reportedShaderError: String? = null
 
     fun updateScene(snapshot: SceneSnapshot) {
         latestSnapshot = snapshot
     }
 
+    private fun reportGlError(message: String) {
+        if (reportedShaderError != null) return
+        reportedShaderError = message
+        mainHandler.post { onShaderError(message) }
+    }
+
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+        reportedShaderError = null
         GLES30.glClearColor(0.043f, 0.055f, 0.078f, 1.0f) // #0B0E14 StudioObsidian
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
         GLES30.glDepthFunc(GLES30.GL_LEQUAL)
         GLES30.glDisable(GLES30.GL_CULL_FACE)
 
-        solidProgram = linkProgram(SOLID_VERTEX_SHADER, SOLID_FRAGMENT_SHADER)
-        lineProgram = linkProgram(LINE_VERTEX_SHADER, LINE_FRAGMENT_SHADER)
+        solidProgram = linkProgram("Solid", SOLID_VERTEX_SHADER, SOLID_FRAGMENT_SHADER)
+        lineProgram = linkProgram("Line", LINE_VERTEX_SHADER, LINE_FRAGMENT_SHADER)
+        if (solidProgram == 0 || lineProgram == 0) return
 
         sMvpLoc = GLES30.glGetUniformLocation(solidProgram, "uMVP")
         sModelViewLoc = GLES30.glGetUniformLocation(solidProgram, "uView")
@@ -344,17 +359,17 @@ class CadGlRenderer : GLSurfaceView.Renderer {
         viewMatrix[3] = 0f; viewMatrix[7] = 0f; viewMatrix[11] = 0f; viewMatrix[15] = 1f
 
         val aspect = (w / h).coerceAtLeast(0.05f)
+        val farClip = max(250f, camera.distance * 8f)
         if (camera.orthographic) {
             val orthoHalfH = max(0.8f, camera.distance * 0.42f)
             val orthoHalfW = orthoHalfH * aspect
-            Matrix.orthoM(projMatrix, 0, -orthoHalfW, orthoHalfW, -orthoHalfH, orthoHalfH, -250f, 250f)
+            Matrix.orthoM(projMatrix, 0, -orthoHalfW, orthoHalfW, -orthoHalfH, orthoHalfH, -farClip, farClip)
         } else {
-            val near = 0.1f
-            val far = 250f
+            val near = max(0.08f, camera.distance * 0.004f).coerceAtMost(0.5f)
             val halfTan = tan((camera.fovDeg * 0.5f) * (PI.toFloat() / 180f))
             val top = near * halfTan
             val rightFrustum = top * aspect
-            Matrix.frustumM(projMatrix, 0, -rightFrustum, rightFrustum, -top, top, near, far)
+            Matrix.frustumM(projMatrix, 0, -rightFrustum, rightFrustum, -top, top, near, farClip)
         }
     }
 
@@ -409,11 +424,21 @@ class CadGlRenderer : GLSurfaceView.Renderer {
         ).also { meshBufferCache[objId] = it }
     }
 
-    private fun linkProgram(vertSrc: String, fragSrc: String): Int {
-        val vShader = compileShader(GLES30.GL_VERTEX_SHADER, vertSrc)
-        val fShader = compileShader(GLES30.GL_FRAGMENT_SHADER, fragSrc)
-        if (vShader == 0 || fShader == 0) return 0
+    private fun linkProgram(label: String, vertSrc: String, fragSrc: String): Int {
+        val vShader = compileShader("$label vertex", GLES30.GL_VERTEX_SHADER, vertSrc)
+        val fShader = compileShader("$label fragment", GLES30.GL_FRAGMENT_SHADER, fragSrc)
+        if (vShader == 0 || fShader == 0) {
+            if (vShader != 0) GLES30.glDeleteShader(vShader)
+            if (fShader != 0) GLES30.glDeleteShader(fShader)
+            return 0
+        }
         val prog = GLES30.glCreateProgram()
+        if (prog == 0) {
+            GLES30.glDeleteShader(vShader)
+            GLES30.glDeleteShader(fShader)
+            reportGlError("$label GL program creation failed (OpenGL ES 3.0 required)")
+            return 0
+        }
         GLES30.glAttachShader(prog, vShader)
         GLES30.glAttachShader(prog, fShader)
         GLES30.glLinkProgram(prog)
@@ -421,16 +446,32 @@ class CadGlRenderer : GLSurfaceView.Renderer {
         GLES30.glGetProgramiv(prog, GLES30.GL_LINK_STATUS, status, 0)
         GLES30.glDeleteShader(vShader)
         GLES30.glDeleteShader(fShader)
-        return if (status[0] == GLES30.GL_TRUE) prog else 0
+        if (status[0] != GLES30.GL_TRUE) {
+            val log = GLES30.glGetProgramInfoLog(prog).orEmpty().trim()
+            GLES30.glDeleteProgram(prog)
+            reportGlError("$label GL program link failed${if (log.isNotEmpty()) ": $log" else ""}")
+            return 0
+        }
+        return prog
     }
 
-    private fun compileShader(type: Int, src: String): Int {
+    private fun compileShader(label: String, type: Int, src: String): Int {
         val shader = GLES30.glCreateShader(type)
+        if (shader == 0) {
+            reportGlError("$label shader creation failed (OpenGL ES 3.0 unavailable)")
+            return 0
+        }
         GLES30.glShaderSource(shader, src)
         GLES30.glCompileShader(shader)
         val status = IntArray(1)
         GLES30.glGetShaderiv(shader, GLES30.GL_COMPILE_STATUS, status, 0)
-        return if (status[0] == GLES30.GL_TRUE) shader else 0
+        if (status[0] != GLES30.GL_TRUE) {
+            val log = GLES30.glGetShaderInfoLog(shader).orEmpty().trim()
+            GLES30.glDeleteShader(shader)
+            reportGlError("$label shader compile failed${if (log.isNotEmpty()) ": $log" else ""}")
+            return 0
+        }
+        return shader
     }
 
     private companion object {

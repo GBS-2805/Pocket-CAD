@@ -315,14 +315,14 @@ data class CadObjectDescriptor(
             map["customPlaneFrame"] = customPlaneFrame.toFirestoreMap()
         }
         if (sketchPoints.isNotEmpty()) {
-            map["sketchPoints"] = sketchPoints.take(800).map { it.toDouble() }
+            map["sketchPoints"] = sketchPoints.map { it.toDouble() }
         }
         if (surfacingData.isNotEmpty()) {
-            map["surfacingData"] = surfacingData.take(1600).map { it.toDouble() }
+            map["surfacingData"] = surfacingData.map { it.toDouble() }
         }
         if (holeLoops.isNotEmpty()) {
-            map["holeLoops"] = holeLoops.take(24).map { ring ->
-                mapOf("pts" to ring.take(400).map { it.toDouble() })
+            map["holeLoops"] = holeLoops.map { ring ->
+                mapOf("pts" to ring.map { it.toDouble() })
             }
         }
         if (bakedVertices.isNotEmpty() && bakedIndices.isNotEmpty()) {
@@ -409,6 +409,8 @@ data class CadProject(
     val gridSnap: Boolean = true,
     val orthographic: Boolean = false,
     val objectCount: Long = 0L,
+    val chunkCount: Int = 0,
+    val sceneRevision: String = "",
     val objects: List<Map<String, Any>> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,

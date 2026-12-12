@@ -17,6 +17,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.auth.authStateFlow
 import com.example.data.CadProjectRepository
+import com.example.data.LocalDraftStore
 import com.example.ui.AuthScreen
 import com.example.ui.CadViewportScreen
 import com.example.ui.StudioHubScreen
@@ -93,6 +94,7 @@ private fun AuthenticatedStudioFlow(currentUserId: String) {
                             repository = CadProjectRepository(db),
                             currentUserId = currentUserId,
                             projectId = projectId,
+                            localDraftStore = LocalDraftStore(app.applicationContext),
                         )
                     }
                 },

@@ -39,10 +39,8 @@ data class KernelMeshDiagnostics(
 )
 
 /**
- * Dual-mode CAD Geometry Kernel Bridge:
- * - Supports an optional offscreen WebView Manifold WASM bridge (`pocket_cad_kernel.html`) via JSON-RPC.
- * - Provides deterministic, zero-network Kotlin B-Rep/CSG & tessellation fallback so mobile modeling
- *   and JVM unit tests run reliably at native speed.
+ * CAD Geometry Kernel abstraction backed by Formia's deterministic Kotlin B-Rep/CSG
+ * and tessellation engine so mobile modeling and JVM unit tests run natively without WebView/WASM.
  */
 interface GeometryKernel {
     val engineName: String
@@ -302,8 +300,22 @@ object SectionCutter {
             var minV = Float.POSITIVE_INFINITY
             var maxV = Float.NEGATIVE_INFINITY
 
-            for (loop in loops2D) {
-                totalAreaUnits2 += abs(EarcutTriangulator.signedArea(loop))
+            val signedAreas = loops2D.map { abs(EarcutTriangulator.signedArea(it)) }
+            for (i in loops2D.indices) {
+                val loop = loops2D[i]
+                val testPt = if (loop.size >= 2) {
+                    Vec2((loop[0].u + loop[1].u) * 0.5f, (loop[0].v + loop[1].v) * 0.5f)
+                } else {
+                    loop[0]
+                }
+                var depth = 0
+                for (j in loops2D.indices) {
+                    if (i == j) continue
+                    if (signedAreas[j] > signedAreas[i] && PolyBool2D.pointInPolygon(testPt, loops2D[j])) {
+                        depth++
+                    }
+                }
+                totalAreaUnits2 += if (depth % 2 == 0) signedAreas[i] else -signedAreas[i]
                 for (p in loop) {
                     minU = min(minU, p.u)
                     maxU = max(maxU, p.u)
@@ -311,6 +323,7 @@ object SectionCutter {
                     maxV = max(maxV, p.v)
                 }
             }
+            totalAreaUnits2 = max(0f, totalAreaUnits2)
 
             // Generate 45-degree technical hatching along diagonal c = u - v
             val step = (hatchSpacingUnits * sqrt(2f)).coerceAtLeast(0.12f)

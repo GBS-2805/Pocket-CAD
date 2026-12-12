@@ -2,7 +2,7 @@
   "entities": {
     "CadProject": {
       "title": "CAD Project",
-      "description": "A user-owned 3D CAD studio scene containing solids, 2D sketches, viewport shading state, and server timestamps.",
+      "description": "A user-owned 3D CAD studio project header referencing compressed geometry chunks, viewport shading state, and server timestamps.",
       "type": "object",
       "properties": {
         "userId": {
@@ -38,11 +38,19 @@
         },
         "objectCount": {
           "type": "integer",
-          "description": "Number of CAD objects in the scene (0 to 100)."
+          "description": "Number of CAD objects in the scene (0 to 500)."
+        },
+        "chunkCount": {
+          "type": "integer",
+          "description": "Number of compressed geometry chunk documents under the chunks subcollection (0 to 64)."
+        },
+        "sceneRevision": {
+          "type": "string",
+          "description": "Opaque revision identifier updated on every scene save so remote observers reload chunked geometry."
         },
         "objects": {
           "type": "array",
-          "description": "Bounded list of serialized CAD solids and 2D sketch descriptors."
+          "description": "Legacy inline object descriptors (empty array when geometry is stored in chunks)."
         },
         "createdAt": {
           "type": "string",
@@ -63,10 +71,41 @@
         "gridSnap",
         "orthographic",
         "objectCount",
+        "chunkCount",
+        "sceneRevision",
         "objects",
         "createdAt",
         "updatedAt"
       ]
+    },
+    "CadSceneChunk": {
+      "title": "CAD Scene Chunk",
+      "description": "Compressed GZIP+Base64 chunk of lossless CAD scene geometry belonging to a project.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Google user UID."
+        },
+        "projectId": {
+          "type": "string",
+          "description": "Parent project document ID."
+        },
+        "chunkIndex": {
+          "type": "integer",
+          "description": "Zero-based chunk order index (0 to 63)."
+        },
+        "payload": {
+          "type": "string",
+          "description": "Base64 slice of the compressed binary CAD scene payload."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when this chunk was written."
+        }
+      },
+      "required": ["userId", "projectId", "chunkIndex", "payload", "updatedAt"]
     }
   },
   "firestore": {
@@ -75,6 +114,12 @@
         "$ref": "#/entities/CadProject"
       },
       "description": "User-scoped CAD projects synced across devices."
+    },
+    "/users/{userId}/projects/{projectId}/chunks/{chunkId}": {
+      "schema": {
+        "$ref": "#/entities/CadSceneChunk"
+      },
+      "description": "Compressed geometry chunks for a CAD project."
     }
   }
 }

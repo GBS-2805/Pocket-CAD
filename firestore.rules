@@ -39,17 +39,44 @@ service cloud.firestore {
       ];
     }
 
-    function isValidCadProject(data) {
+    function hasValidChunkMetadata(data) {
+      return data.keys().hasAll(['chunkCount', 'sceneRevision']) &&
+             data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 64 &&
+             data.sceneRevision is string && data.sceneRevision.size() >= 1 && data.sceneRevision.size() <= 64 &&
+             (
+               (data.chunkCount == 0 && data.objects.size() == data.objectCount) ||
+               (data.chunkCount > 0 && data.objects.size() == 0 && data.objectCount > 0)
+             );
+    }
+
+    function isLegacyInlineProject(data) {
+      return !('chunkCount' in data) &&
+             !('sceneRevision' in data) &&
+             data.objectCount <= 100 &&
+             data.objects.size() == data.objectCount;
+    }
+
+    function isValidCadProjectBase(data) {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
              isValidShadingMode(data.shadingMode) &&
              isValidMatcapPreset(data.matcapPreset) &&
              data.gridSnap is bool &&
              data.orthographic is bool &&
-             data.objectCount is int && data.objectCount >= 0 && data.objectCount <= 100 &&
+             data.objectCount is int && data.objectCount >= 0 && data.objectCount <= 500 &&
              data.objects is list && data.objects.size() <= 100 &&
-             data.objects.size() == data.objectCount &&
              (data.objects.size() == 0 || data.objects[0] is map);
+    }
+
+    function isValidCadChunk(data, projectId) {
+      return data.keys().hasAll(['userId', 'projectId', 'chunkIndex', 'payload', 'updatedAt']) &&
+             data.keys().hasOnly(['userId', 'projectId', 'chunkIndex', 'payload', 'updatedAt']) &&
+             data.userId is string && data.userId == request.auth.uid &&
+             data.projectId is string && data.projectId == projectId &&
+             data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex < 64 &&
+             data.payload is string && data.payload.size() >= 1 && data.payload.size() <= 750000 &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
     }
 
     match /users/{userId}/projects/{projectId} {
@@ -61,23 +88,25 @@ service cloud.firestore {
                        incoming().userId == request.auth.uid &&
                        incoming().keys().hasAll([
                          'userId', 'name', 'shadingMode', 'matcapPreset',
-                         'gridSnap', 'orthographic', 'objectCount', 'objects',
-                         'createdAt', 'updatedAt'
+                         'gridSnap', 'orthographic', 'objectCount', 'chunkCount',
+                         'sceneRevision', 'objects', 'createdAt', 'updatedAt'
                        ]) &&
                        incoming().keys().hasOnly([
                          'userId', 'name', 'shadingMode', 'matcapPreset',
-                         'gridSnap', 'orthographic', 'objectCount', 'objects',
-                         'createdAt', 'updatedAt'
+                         'gridSnap', 'orthographic', 'objectCount', 'chunkCount',
+                         'sceneRevision', 'objects', 'createdAt', 'updatedAt'
                        ]) &&
                        incoming().createdAt is timestamp &&
                        incoming().createdAt <= request.time &&
                        incoming().updatedAt is timestamp &&
                        incoming().updatedAt <= request.time &&
-                       isValidCadProject(incoming());
+                       isValidCadProjectBase(incoming()) &&
+                       hasValidChunkMetadata(incoming());
 
       allow update: if isOwner(userId) &&
                        isValidId(projectId) &&
-                       isValidCadProject(incoming()) &&
+                       isValidCadProjectBase(incoming()) &&
+                       (hasValidChunkMetadata(incoming()) || isLegacyInlineProject(incoming())) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().updatedAt is timestamp &&
@@ -85,10 +114,23 @@ service cloud.firestore {
                        (
                          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']) ||
                          incoming().diff(existing()).affectedKeys().hasOnly(['shadingMode', 'matcapPreset', 'gridSnap', 'orthographic', 'updatedAt']) ||
-                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'shadingMode', 'matcapPreset', 'gridSnap', 'orthographic', 'objectCount', 'objects', 'updatedAt'])
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'shadingMode', 'matcapPreset', 'gridSnap', 'orthographic', 'objectCount', 'objects', 'updatedAt']) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'shadingMode', 'matcapPreset', 'gridSnap', 'orthographic', 'objectCount', 'chunkCount', 'sceneRevision', 'objects', 'updatedAt'])
                        );
 
       allow delete: if isOwner(userId) && isValidId(projectId);
+
+      match /chunks/{chunkId} {
+        allow get: if isOwner(userId) && isValidId(projectId) && isValidId(chunkId);
+        allow list: if isOwner(userId) && isValidId(projectId);
+
+        allow create, update: if isOwner(userId) &&
+                                 isValidId(projectId) &&
+                                 isValidId(chunkId) &&
+                                 isValidCadChunk(incoming(), projectId);
+
+        allow delete: if isOwner(userId) && isValidId(projectId) && isValidId(chunkId);
+      }
     }
   }
 }

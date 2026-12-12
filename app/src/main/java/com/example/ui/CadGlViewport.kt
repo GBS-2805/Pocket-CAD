@@ -3,7 +3,9 @@ package com.example.ui
 import android.opengl.GLSurfaceView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.cad.CadCamera
@@ -25,9 +27,13 @@ fun CadGlViewport(
     sectionEnabled: Boolean,
     sectionAxis: SectionAxis,
     sectionOffsetUnits: Float,
+    onShaderError: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    val renderer = remember { CadGlRenderer() }
+    val currentOnShaderError by rememberUpdatedState(onShaderError)
+    val renderer = remember {
+        CadGlRenderer(onShaderError = { msg -> currentOnShaderError(msg) })
+    }
     val snapshot = CadGlRenderer.SceneSnapshot(
         camera = camera,
         objects = objects,

@@ -1248,8 +1248,8 @@ object CadViewportRenderer {
                     activeFrame.toWorld3D(Vec2(s2.u, e2.v)),
                 )
             } else {
-                val c2 = (s2 + e2) * 0.5f
-                val radius = ((e2 - s2).length() * 0.5f).coerceAtLeast(0.15f)
+                val c2 = s2
+                val radius = (e2 - s2).length().coerceAtLeast(0.15f)
                 (0 until 28).map { i ->
                     val a = (i / 28f) * (2f * Math.PI.toFloat())
                     activeFrame.toWorld3D(Vec2(c2.u + kotlin.math.cos(a) * radius, c2.v + kotlin.math.sin(a) * radius))
@@ -1268,7 +1268,7 @@ object CadViewportRenderer {
                 val endSp = camera.project(dragEnd, w, h)
                 if (endSp.visible) {
                     val label = if (activeTool == CadTool.SKETCH_CIRCLE) {
-                        val rMm = ((e2 - s2).length() * 0.5f) * 10f
+                        val rMm = (e2 - s2).length() * 10f
                         String.format(Locale.US, "R %.1f mm", rMm)
                     } else {
                         String.format(Locale.US, "%.1f × %.1f mm", abs(e2.u - s2.u) * 10f, abs(e2.v - s2.v) * 10f)

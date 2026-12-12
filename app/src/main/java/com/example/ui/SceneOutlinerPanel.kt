@@ -103,6 +103,8 @@ fun SceneOutlinerPanel(
     onToggleGroupExpanded: (String) -> Unit,
     onMoveToGroup: (String, String?) -> Unit,
     onLightIntensityChange: (String, Float) -> Unit,
+    onBeginLightSliderEdit: () -> Unit = {},
+    onCommitLightSliderEdit: () -> Unit = {},
     onCollapsePanel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -296,6 +298,7 @@ fun SceneOutlinerPanel(
                         }
 
                         if (primarySelected.kind == CadKind.LIGHT) {
+                            var lightSliderUndoCaptured by remember(primarySelected.objId) { mutableStateOf(false) }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.fillMaxWidth(),
@@ -308,7 +311,17 @@ fun SceneOutlinerPanel(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Slider(
                                     value = primarySelected.lightIntensity.coerceIn(0.2f, 2.5f),
-                                    onValueChange = { onLightIntensityChange(primarySelected.objId, it) },
+                                    onValueChange = {
+                                        if (!lightSliderUndoCaptured) {
+                                            onBeginLightSliderEdit()
+                                            lightSliderUndoCaptured = true
+                                        }
+                                        onLightIntensityChange(primarySelected.objId, it)
+                                    },
+                                    onValueChangeFinished = {
+                                        lightSliderUndoCaptured = false
+                                        onCommitLightSliderEdit()
+                                    },
                                     valueRange = 0.2f..2.5f,
                                     colors = SliderDefaults.colors(
                                         thumbColor = PrecisionAmber,

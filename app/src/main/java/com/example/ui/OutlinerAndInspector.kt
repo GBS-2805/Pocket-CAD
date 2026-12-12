@@ -128,6 +128,7 @@ fun ToolParameterBar(
     onFilletChange: (Float) -> Unit,
     onChamferChange: (Float) -> Unit,
     onBeginSliderEdit: () -> Unit,
+    onCommitSliderEdit: () -> Unit = {},
     onResetEdgeBevel: () -> Unit,
     supportsEdgeBevel: (CadObjectDescriptor) -> Boolean,
     maxBevelFor: (CadObjectDescriptor) -> Float,
@@ -613,7 +614,10 @@ fun ToolParameterBar(
                                 }
                                 onExtrudeChange(valH)
                             },
-                            onSliderFinished = { sliderUndoCaptured = false },
+                            onSliderFinished = {
+                                sliderUndoCaptured = false
+                                onCommitSliderEdit()
+                            },
                             onNumericClick = {
                                 onRequestNumericInput(
                                     NumericEditRequest(
@@ -623,6 +627,7 @@ fun ToolParameterBar(
                                         onConfirm = { mm ->
                                             onBeginSliderEdit()
                                             onExtrudeChange((mm / 10f).coerceIn(0f, 12f))
+                                            onCommitSliderEdit()
                                         },
                                     )
                                 )
@@ -647,6 +652,7 @@ fun ToolParameterBar(
                                     onClick = {
                                         onBeginSliderEdit()
                                         onExtrudeChange(units)
+                                        onCommitSliderEdit()
                                     },
                                 )
                             }
@@ -697,7 +703,10 @@ fun ToolParameterBar(
                                 }
                                 if (isFillet) onFilletChange(newVal) else onChamferChange(newVal)
                             },
-                            onSliderFinished = { sliderUndoCaptured = false },
+                            onSliderFinished = {
+                                sliderUndoCaptured = false
+                                onCommitSliderEdit()
+                            },
                             onNumericClick = {
                                 onRequestNumericInput(
                                     NumericEditRequest(
@@ -708,6 +717,7 @@ fun ToolParameterBar(
                                             onBeginSliderEdit()
                                             val clamped = (mm / 10f).coerceIn(0f, maxB)
                                             if (isFillet) onFilletChange(clamped) else onChamferChange(clamped)
+                                            onCommitSliderEdit()
                                         },
                                     )
                                 )
@@ -754,6 +764,7 @@ fun ToolParameterBar(
                                         onClick = {
                                             onBeginSliderEdit()
                                             if (isFillet) onFilletChange(clampedUnits) else onChamferChange(clampedUnits)
+                                            onCommitSliderEdit()
                                         },
                                     )
                                 }
@@ -1646,7 +1657,7 @@ fun ExportSheetDialog(
                                 ) {
                                     Icon(Icons.Rounded.Share, null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text(if (format.isBinary) "Share ASCII" else "Share")
+                                    Text("Share")
                                 }
                             }
                         }

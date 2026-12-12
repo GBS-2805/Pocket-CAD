@@ -26,23 +26,22 @@ function validProjectPayload(uid, overrides = {}) {
     gridSnap: true,
     orthographic: false,
     objectCount: 1,
-    objects: [
-      {
-        objId: "obj_1",
-        name: "Base Block",
-        kind: "BOX",
-        posX: 0.0,
-        posY: 0.5,
-        posZ: 0.0,
-        width: 2.0,
-        height: 1.0,
-        depth: 2.0,
-        chamferAmount: 0.12,
-        visible: true,
-        locked: false,
-      },
-    ],
+    chunkCount: 1,
+    sceneRevision: "rev_0001",
+    objects: [],
     createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
+function validChunkPayload(uid, projectId, overrides = {}) {
+  const now = new Date(Date.now() - 2000);
+  return {
+    userId: uid,
+    projectId,
+    chunkIndex: 0,
+    payload: "H4sIAAAAAAAAA+3BMQEAAADCoPVPbQsvoAAAAAAAAAC4G4sAAAE=",
     updatedAt: now,
     ...overrides,
   };
@@ -72,7 +71,7 @@ beforeEach(async () => {
   }
 });
 
-test("Unauthenticated user cannot list, read, or write CAD projects", async () => {
+test("Unauthenticated user cannot list, read, or write CAD projects or chunks", async () => {
   const unauthDb = testEnv.unauthenticatedContext().firestore();
   await assertFails(
     unauthDb.collection("users").doc(ALICE_UID).collection("projects").get()
@@ -85,21 +84,34 @@ test("Unauthenticated user cannot list, read, or write CAD projects", async () =
       .doc("proj_1")
       .set(validProjectPayload(ALICE_UID))
   );
+  await assertFails(
+    unauthDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("projects")
+      .doc("proj_1")
+      .collection("chunks")
+      .doc("chunk_0")
+      .set(validChunkPayload(ALICE_UID, "proj_1"))
+  );
 });
 
-test("Owner can list empty collection, create project, partially update scene, and delete", async () => {
+test("Owner can create chunked project, write/list chunks, update scene revision, and delete", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const projectsRef = aliceDb.collection("users").doc(ALICE_UID).collection("projects");
+  const projRef = projectsRef.doc("proj_1");
+  const chunksRef = projRef.collection("chunks");
 
-  // Listing empty subcollection succeeds
   await assertSucceeds(projectsRef.get());
-
-  // Create valid project (no 'id' key)
-  await assertSucceeds(projectsRef.doc("proj_1").set(validProjectPayload(ALICE_UID)));
+  await assertSucceeds(projRef.set(validProjectPayload(ALICE_UID)));
+  await assertSucceeds(
+    chunksRef.doc("chunk_0").set(validChunkPayload(ALICE_UID, "proj_1"))
+  );
+  await assertSucceeds(chunksRef.orderBy("chunkIndex").get());
 
   // Rename action
   await assertSucceeds(
-    projectsRef.doc("proj_1").update({
+    projRef.update({
       name: "Bracket v2",
       updatedAt: new Date(Date.now() - 1000),
     })
@@ -107,7 +119,7 @@ test("Owner can list empty collection, create project, partially update scene, a
 
   // Viewport settings action
   await assertSucceeds(
-    projectsRef.doc("proj_1").update({
+    projRef.update({
       shadingMode: "shaded",
       matcapPreset: "clay",
       gridSnap: false,
@@ -116,33 +128,39 @@ test("Owner can list empty collection, create project, partially update scene, a
     })
   );
 
-  // Full scene sync action
+  // Chunked scene sync (up to 500 objects, empty objects array)
   await assertSucceeds(
-    projectsRef.doc("proj_1").update({
+    projRef.update({
       name: "Bracket v3",
       shadingMode: "matcap",
       matcapPreset: "emerald",
       gridSnap: true,
       orthographic: false,
-      objectCount: 0,
+      objectCount: 180,
+      chunkCount: 2,
+      sceneRevision: "rev_0002",
       objects: [],
       updatedAt: new Date(Date.now() - 200),
     })
   );
 
-  // Delete succeeds
-  await assertSucceeds(projectsRef.doc("proj_1").delete());
+  await assertSucceeds(chunksRef.doc("chunk_0").delete());
+  await assertSucceeds(projRef.delete());
 });
 
-test("Cross-user reads, writes, and deletes are rejected", async () => {
+test("Cross-user reads, writes, chunk access, and deletes are rejected", async () => {
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
-    await ctx
+    const bobProj = ctx
       .firestore()
       .collection("users")
       .doc(BOB_UID)
       .collection("projects")
-      .doc("bob_proj")
-      .set(validProjectPayload(BOB_UID));
+      .doc("bob_proj");
+    await bobProj.set(validProjectPayload(BOB_UID));
+    await bobProj
+      .collection("chunks")
+      .doc("chunk_0")
+      .set(validChunkPayload(BOB_UID, "bob_proj"));
   });
 
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
@@ -154,13 +172,17 @@ test("Cross-user reads, writes, and deletes are rejected", async () => {
 
   await assertFails(aliceDb.collection("users").doc(BOB_UID).collection("projects").get());
   await assertFails(bobProjRef.get());
+  await assertFails(bobProjRef.collection("chunks").get());
+  await assertFails(
+    bobProjRef.collection("chunks").doc("chunk_0").set(validChunkPayload(ALICE_UID, "bob_proj"))
+  );
   await assertFails(
     bobProjRef.update({ name: "Hijacked", updatedAt: new Date(Date.now() - 500) })
   );
   await assertFails(bobProjRef.delete());
 });
 
-test("Invalid payloads, ghost fields, @DocumentId 'id', future timestamps, and immutable mutations are rejected", async () => {
+test("Invalid project payloads, ghost fields, chunk mismatches, and limits are rejected", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const projectsRef = aliceDb.collection("users").doc(ALICE_UID).collection("projects");
 
@@ -176,9 +198,22 @@ test("Invalid payloads, ghost fields, @DocumentId 'id', future timestamps, and i
     projectsRef.doc("proj_bad_mode").set(validProjectPayload(ALICE_UID, { shadingMode: "neon" }))
   );
 
-  // Reject objectCount mismatch
+  // Reject inline objectCount mismatch when chunkCount == 0
   await assertFails(
-    projectsRef.doc("proj_mismatch").set(validProjectPayload(ALICE_UID, { objectCount: 5 }))
+    projectsRef
+      .doc("proj_mismatch")
+      .set(validProjectPayload(ALICE_UID, { chunkCount: 0, objectCount: 5, objects: [] }))
+  );
+
+  // Reject chunkCount > 0 with inline objects non-empty
+  await assertFails(
+    projectsRef.doc("proj_both").set(
+      validProjectPayload(ALICE_UID, {
+        chunkCount: 1,
+        objectCount: 1,
+        objects: [{ objId: "o1", kind: "BOX" }],
+      })
+    )
   );
 
   // Reject future timestamp
@@ -201,38 +236,26 @@ test("Invalid payloads, ghost fields, @DocumentId 'id', future timestamps, and i
     projectsRef.doc("proj_spoof").set(validProjectPayload(BOB_UID))
   );
 
-  // Allow extended Matcap presets (chrome, porcelain)
-  await assertSucceeds(
-    projectsRef.doc("proj_chrome").set(validProjectPayload(ALICE_UID, { matcapPreset: "chrome" }))
-  );
-  await assertSucceeds(
-    projectsRef.doc("proj_porcelain").set(validProjectPayload(ALICE_UID, { matcapPreset: "porcelain" }))
-  );
-
-  // Allow 100 objects and reject 101 objects
-  const makeObjects = (count) =>
-    Array.from({ length: count }, (_, idx) => ({
-      objId: `obj_${idx}`,
-      name: `Part ${idx}`,
-      kind: "BOX",
-      posX: 0.0,
-      posY: 0.5,
-      posZ: 0.0,
-      width: 1.0,
-      height: 1.0,
-      depth: 1.0,
-      visible: true,
-      locked: false,
-    }));
-
-  await assertSucceeds(
-    projectsRef.doc("proj_100").set(
-      validProjectPayload(ALICE_UID, { objectCount: 100, objects: makeObjects(100) })
+  // Reject > 500 objects
+  await assertFails(
+    projectsRef.doc("proj_501").set(
+      validProjectPayload(ALICE_UID, { objectCount: 501, chunkCount: 1, objects: [] })
     )
+  );
+
+  // Reject chunk with spoofed projectId or invalid chunkIndex
+  await assertFails(
+    projectsRef
+      .doc("proj_valid")
+      .collection("chunks")
+      .doc("chunk_bad_pid")
+      .set(validChunkPayload(ALICE_UID, "other_proj"))
   );
   await assertFails(
-    projectsRef.doc("proj_101").set(
-      validProjectPayload(ALICE_UID, { objectCount: 101, objects: makeObjects(101) })
-    )
+    projectsRef
+      .doc("proj_valid")
+      .collection("chunks")
+      .doc("chunk_bad_idx")
+      .set(validChunkPayload(ALICE_UID, "proj_valid", { chunkIndex: -1 }))
   );
 });

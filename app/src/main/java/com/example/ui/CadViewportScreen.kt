@@ -71,6 +71,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.cad.BooleanOperation
 import com.example.cad.CadGizmo
@@ -98,6 +99,7 @@ import com.example.viewmodel.TransformAxis
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 import kotlin.math.abs
 
 @Composable
@@ -124,6 +126,7 @@ fun CadViewportScreen(
     var showMatcapGallery by remember { mutableStateOf(false) }
     var numericRequest by remember { mutableStateOf<NumericEditRequest?>(null) }
     var pendingExportFormat by remember { mutableStateOf<ExportFormat?>(null) }
+    var shaderError by remember { mutableStateOf<String?>(null) }
 
     var viewportSize by remember { mutableStateOf(IntSize(1, 1)) }
     var dragSketchStart by remember { mutableStateOf<Vec3?>(null) }
@@ -158,11 +161,17 @@ fun CadViewportScreen(
         pendingExportFormat = null
         if (uri != null) {
             val bytes = viewModel.generateExportBytes(fmt)
-            try {
-                context.contentResolver.openOutputStream(uri)?.use { out ->
+            runCatching {
+                val stream = context.contentResolver.openOutputStream(uri)
+                    ?: error("Destination cannot be opened for writing")
+                stream.use { out ->
                     out.write(bytes)
+                    out.flush()
                 }
-            } catch (_: Exception) {
+            }.onSuccess {
+                viewModel.showMessage("Exported ${fmt.label} (${bytes.size} bytes)")
+            }.onFailure { err ->
+                viewModel.showMessage("Export failed: ${err.localizedMessage ?: "Unable to write file"}")
             }
         }
     }
@@ -285,6 +294,7 @@ fun CadViewportScreen(
                     sectionEnabled = uiState.sectionEnabled,
                     sectionAxis = uiState.sectionAxis,
                     sectionOffsetUnits = uiState.sectionOffsetUnits,
+                    onShaderError = { msg -> shaderError = msg },
                     modifier = Modifier.fillMaxSize(),
                 )
 
@@ -716,22 +726,23 @@ fun CadViewportScreen(
                             onFinishPolyline = viewModel::finishActiveSketch,
                             onClearPolyline = viewModel::clearDraftSketch,
                             onExtrudeChange = { dist ->
-                                viewModel.updateSelectedWithLivePreview { obj ->
+                                viewModel.updateSelectedWithLivePreview(liveInteractive = true) { obj ->
                                     if (obj.kind.isSketchKind) obj.copy(extrudeHeight = dist)
                                     else obj.copy(height = dist.coerceAtLeast(0.2f))
                                 }
                             },
                             onFilletChange = { r ->
-                                viewModel.updateSelectedWithLivePreview { obj ->
+                                viewModel.updateSelectedWithLivePreview(liveInteractive = true) { obj ->
                                     obj.copy(filletRadius = r, chamferAmount = 0f)
                                 }
                             },
                             onChamferChange = { c ->
-                                viewModel.updateSelectedWithLivePreview { obj ->
+                                viewModel.updateSelectedWithLivePreview(liveInteractive = true) { obj ->
                                     obj.copy(chamferAmount = c, filletRadius = 0f)
                                 }
                             },
                             onBeginSliderEdit = viewModel::captureUndoForSlider,
+                            onCommitSliderEdit = viewModel::finalizeInteractiveDiagnostics,
                             onResetEdgeBevel = viewModel::resetEdgeBevel,
                             supportsEdgeBevel = viewModel::supportsEdgeBevel,
                             maxBevelFor = viewModel::maxBevelFor,
@@ -767,6 +778,39 @@ fun CadViewportScreen(
                             onSelectTool = viewModel::setActiveTool,
                             onOpenRadialMenu = { radialMenuOpen = true },
                         )
+                    }
+
+                    shaderError?.let { glErr ->
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            border = BorderStroke(1.dp, AxisRed),
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .padding(horizontal = 24.dp)
+                                .testTag("gl_shader_error_card"),
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(16.dp),
+                            ) {
+                                Text(
+                                    text = "3D Shader Initialization Error",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = glErr,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                )
+                                TextButton(onClick = { shaderError = null }) {
+                                    Text("Dismiss", color = MaterialTheme.colorScheme.onErrorContainer)
+                                }
+                            }
+                        }
                     }
 
                     SnackbarHost(
@@ -834,10 +878,12 @@ fun CadViewportScreen(
                             onToggleGroupExpanded = viewModel::toggleGroupExpanded,
                             onMoveToGroup = viewModel::moveObjectToGroup,
                             onLightIntensityChange = { lightId, intensity ->
-                                viewModel.updateSelectedWithLivePreview { obj ->
+                                viewModel.updateSelectedWithLivePreview(liveInteractive = true) { obj ->
                                     if (obj.objId == lightId) obj.copy(lightIntensity = intensity) else obj
                                 }
                             },
+                            onBeginLightSliderEdit = viewModel::captureUndoForSlider,
+                            onCommitLightSliderEdit = viewModel::finalizeInteractiveDiagnostics,
                             onCollapsePanel = { outlinerOpen = false },
                         )
                     }
@@ -861,10 +907,12 @@ fun CadViewportScreen(
                     onToggleGroupExpanded = viewModel::toggleGroupExpanded,
                     onMoveToGroup = viewModel::moveObjectToGroup,
                     onLightIntensityChange = { lightId, intensity ->
-                        viewModel.updateSelectedWithLivePreview { obj ->
+                        viewModel.updateSelectedWithLivePreview(liveInteractive = true) { obj ->
                             if (obj.objId == lightId) obj.copy(lightIntensity = intensity) else obj
                         }
                     },
+                    onBeginLightSliderEdit = viewModel::captureUndoForSlider,
+                    onCommitLightSliderEdit = viewModel::finalizeInteractiveDiagnostics,
                     onCollapsePanel = { outlinerOpen = false },
                     modifier = Modifier
                         .width(310.dp)
@@ -935,13 +983,31 @@ fun CadViewportScreen(
             },
             onShareText = { format ->
                 showExportDialog = false
-                val content = viewModel.generateExportContent(format)
-                val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_SUBJECT, "${uiState.projectName}.${format.extension}")
-                    putExtra(Intent.EXTRA_TEXT, content)
+                runCatching {
+                    val slug = uiState.projectName.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
+                        .ifBlank { "formia_model" }
+                    val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
+                    val exportFile = File(exportDir, "$slug.${format.extension}")
+                    exportFile.writeBytes(viewModel.generateExportBytes(format))
+                    val streamUri = FileProvider.getUriForFile(
+                        context,
+                        "${context.packageName}.fileprovider",
+                        exportFile,
+                    )
+                    val mimeType = when (format) {
+                        ExportFormat.STL_BINARY, ExportFormat.STL_ASCII -> "model/stl"
+                        ExportFormat.OBJ -> "text/plain"
+                    }
+                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = mimeType
+                        putExtra(Intent.EXTRA_SUBJECT, "${uiState.projectName}.${format.extension}")
+                        putExtra(Intent.EXTRA_STREAM, streamUri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    context.startActivity(Intent.createChooser(sendIntent, "Share ${format.label}"))
+                }.onFailure { err ->
+                    viewModel.showMessage("Share failed: ${err.localizedMessage ?: "Unable to prepare export"}")
                 }
-                context.startActivity(Intent.createChooser(sendIntent, "Share ${format.label}"))
             },
         )
     }

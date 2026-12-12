@@ -189,9 +189,18 @@ fun ViewportTopBar(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    val syncLabel = when (syncStatus) {
+                        CloudSyncStatus.ERROR -> "Sync Error · Retry"
+                        else -> syncStatus.label
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.clickable(onClick = onSaveNow),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 28.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onSaveNow)
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                            .testTag("cloud_sync_status_button"),
                     ) {
                         val syncColor = when (syncStatus) {
                             CloudSyncStatus.SYNCED -> AxisGreen
@@ -210,8 +219,9 @@ fun ViewportTopBar(
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = syncStatus.label,
+                            text = syncLabel,
                             style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (syncStatus == CloudSyncStatus.ERROR) FontWeight.SemiBold else FontWeight.Normal,
                             color = syncColor,
                         )
                     }

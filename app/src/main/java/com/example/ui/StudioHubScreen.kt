@@ -125,6 +125,7 @@ fun StudioHubScreen(
     var showCreateDialog by remember { mutableStateOf(false) }
     var showOssLicenses by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<CadProject?>(null) }
+    var deleteTarget by remember { mutableStateOf<CadProject?>(null) }
 
     val user = Firebase.auth.currentUser
     val userLabel = user?.displayName?.takeIf { it.isNotBlank() }
@@ -421,7 +422,7 @@ fun StudioHubScreen(
                                         onOpen = { onOpenProject(project.id) },
                                         onRename = { renameTarget = project },
                                         onDuplicate = { viewModel.duplicateProject(project) },
-                                        onDelete = { viewModel.deleteProject(project) },
+                                        onDelete = { deleteTarget = project },
                                     )
                                 }
                             }
@@ -506,6 +507,41 @@ fun StudioHubScreen(
         )
     }
 
+    deleteTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            containerColor = StudioElevated,
+            title = { Text("Delete CAD Scene?") },
+            text = {
+                Text(
+                    text = "Permanently delete \"${target.name}\" (${target.objectCount} objects)? This action cannot be undone.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = StudioTextSecondary,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.deleteProject(target)
+                        deleteTarget = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    modifier = Modifier.testTag("confirm_delete_project_button"),
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTarget = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
     if (showOssLicenses) {
         OssLicensesDialog(onDismiss = { showOssLicenses = false })
     }
@@ -515,7 +551,7 @@ fun StudioHubScreen(
 private fun OssLicensesDialog(onDismiss: () -> Unit) {
     val credits = remember {
         listOf(
-            Triple("Manifold", "Apache-2.0", "Exact manifold mesh & CSG kernel architecture"),
+            Triple("Formia Geometry Kernel", "Kotlin", "Deterministic BSP/CSG boolean solver, sweeps, lofts & lathes"),
             Triple("Mapbox Earcut", "ISC License", "2D polygon-with-holes ear-clipping triangulation"),
             Triple("PolyBool", "MIT License", "2D planar boolean regions (Union, Diff, Intersect)"),
             Triple("JSCAD Modeling", "MIT License", "Parametric revolve lathe & extrusion kernel math"),
@@ -571,9 +607,13 @@ private fun ProjectCard(
     onDelete: () -> Unit,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
-    val parsedObjects = remember(project.objects) { project.parsedObjects() }
+    val hasInlineObjects = project.objects.isNotEmpty()
+    val parsedObjects = remember(project.objects) {
+        if (hasInlineObjects) project.parsedObjects() else emptyList()
+    }
     val previewMeshes = remember(parsedObjects) {
-        parsedObjects.associate { it.objId to MeshBuilder.buildMesh(it) }
+        if (parsedObjects.isNotEmpty()) parsedObjects.associate { it.objId to MeshBuilder.buildMesh(it) }
+        else emptyMap()
     }
     val previewCamera = remember {
         CadCamera(
@@ -600,28 +640,96 @@ private fun ProjectCard(
             .testTag("project_card_${project.id}"),
     ) {
         Column {
-            // Live 3D CAD thumbnail
+            // CAD studio thumbnail (inline legacy preview OR fast GPU-free studio grid for chunked cloud scenes)
+            val matcapPreset = remember(project.matcapPreset) { project.parsedMatcapPreset() }
+            val shadingMode = remember(project.shadingMode) { project.parsedShadingMode() }
+            val matcapSphere = remember(matcapPreset) {
+                com.example.cad.CadMatcapShader.sphereBitmap(matcapPreset, sizePx = 88)
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(148.dp)
                     .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)),
             ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    renderScene(
-                        camera = previewCamera,
-                        objects = parsedObjects,
-                        meshes = previewMeshes,
-                        selectedIds = emptyList(),
-                        shadingMode = project.parsedShadingMode(),
-                        matcapPreset = project.parsedMatcapPreset(),
-                        activeTool = CadTool.SELECT,
-                        activeAxis = TransformAxis.Y,
-                        sketchPlane = com.example.data.SketchPlane.XZ,
-                        draftSketchPoints = emptyList(),
-                        dragSketchStart = null,
-                        dragSketchEnd = null,
-                    )
+                if (hasInlineObjects) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        renderScene(
+                            camera = previewCamera,
+                            objects = parsedObjects,
+                            meshes = previewMeshes,
+                            selectedIds = emptyList(),
+                            shadingMode = shadingMode,
+                            matcapPreset = matcapPreset,
+                            activeTool = CadTool.SELECT,
+                            activeAxis = TransformAxis.Y,
+                            sketchPlane = com.example.data.SketchPlane.XZ,
+                            draftSketchPoints = emptyList(),
+                            dragSketchStart = null,
+                            dragSketchEnd = null,
+                        )
+                    }
+                } else {
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(StudioObsidian),
+                    ) {
+                        val cols = 8
+                        val rows = 5
+                        val stepX = size.width / cols
+                        val stepY = size.height / rows
+                        val lineCol = StudioOutline.copy(alpha = 0.45f)
+                        for (c in 1 until cols) {
+                            val x = c * stepX
+                            drawLine(
+                                color = lineCol,
+                                start = androidx.compose.ui.geometry.Offset(x, 0f),
+                                end = androidx.compose.ui.geometry.Offset(x, size.height),
+                                strokeWidth = 1f,
+                            )
+                        }
+                        for (r in 1 until rows) {
+                            val y = r * stepY
+                            drawLine(
+                                color = lineCol,
+                                start = androidx.compose.ui.geometry.Offset(0f, y),
+                                end = androidx.compose.ui.geometry.Offset(size.width, y),
+                                strokeWidth = 1f,
+                            )
+                        }
+                        drawCircle(
+                            color = ElectricCyan.copy(alpha = 0.14f),
+                            radius = size.minDimension * 0.34f,
+                            center = androidx.compose.ui.geometry.Offset(size.width * 0.5f, size.height * 0.52f),
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.align(Alignment.Center),
+                    ) {
+                        Image(
+                            bitmap = matcapSphere,
+                            contentDescription = null,
+                            modifier = Modifier
+                                .size(54.dp)
+                                .clip(CircleShape),
+                        )
+                        Column {
+                            Text(
+                                text = matcapPreset.label,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = if (project.chunkCount > 0) "Cloud Geometry · ${project.chunkCount} chunk${if (project.chunkCount == 1) "" else "s"}" else "Empty Studio",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = PrecisionAmber,
+                            )
+                        }
+                    }
                 }
 
                 // Shading mode badge
@@ -634,7 +742,7 @@ private fun ProjectCard(
                         .padding(10.dp),
                 ) {
                     Text(
-                        text = project.parsedShadingMode().label.uppercase(),
+                        text = shadingMode.label.uppercase(),
                         style = MaterialTheme.typography.labelSmall,
                         color = ElectricCyan,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),

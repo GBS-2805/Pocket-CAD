@@ -33,26 +33,31 @@ import com.example.cad.SnapKind
 import com.example.cad.SurfacingBuilders
 import com.example.cad.Vec2
 import com.example.cad.Vec3
-import com.example.cad.WebViewManifoldKernel
 import com.example.data.CadKind
 import com.example.data.CadObjectDescriptor
 import com.example.data.CadProjectRepository
+import com.example.data.LocalCadDraft
+import com.example.data.LocalDraftStore
 import com.example.data.MatcapPreset
 import com.example.data.ShadingMode
 import com.example.data.SketchPlane
 import com.example.data.SketchPlaneFrame
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.PI
@@ -174,18 +179,30 @@ data class CadEditorUiState(
         get() = customSketchPlaneFrame ?: SketchPlaneFrame.fromSketchPlane(sketchPlane)
 }
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class CadEditorViewModel(
     private val repository: CadProjectRepository,
     private val currentUserId: String,
     private val projectId: String,
+    localDraftStore: LocalDraftStore? = null,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(CadEditorUiState())
     val uiState: StateFlow<CadEditorUiState> = _uiState.asStateFlow()
 
+    private var activeDraftStore: LocalDraftStore? = localDraftStore
     private val undoStack = ArrayDeque<List<CadObjectDescriptor>>()
     private val redoStack = ArrayDeque<List<CadObjectDescriptor>>()
     private var autoSaveJob: Job? = null
+    private var remoteReloadJob: Job? = null
+    private val saveMutex = Mutex()
+    private val draftIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    private var pendingResave = false
+    private var isDirty = false
+    private var isSaving = false
+    private var lastSyncedRevision = ""
+    private var lastCloudChunkCount = 0
+    private var lastNotifiedRemoteRevision = ""
     private var initialized = false
     private var dragStartObject: CadObjectDescriptor? = null
     private var dragStartMeshCenter: Vec3 = Vec3.ZERO
@@ -195,15 +212,15 @@ class CadEditorViewModel(
     private var bevelDragStartObj: CadObjectDescriptor? = null
     private var lastTapPos: Offset? = null
     private var lastTapTimeMs: Long = 0L
-    private var geometryKernel: GeometryKernel = KotlinDeterministicKernel
+    private val geometryKernel: GeometryKernel = KotlinDeterministicKernel
 
     init {
-        loadProjectOnce()
+        startLiveCloudSync()
     }
 
     fun attachContextForKernel(context: android.content.Context) {
-        if (geometryKernel is KotlinDeterministicKernel) {
-            geometryKernel = WebViewManifoldKernel(context.applicationContext)
+        if (activeDraftStore == null) {
+            activeDraftStore = LocalDraftStore(context.applicationContext)
         }
     }
 
@@ -223,62 +240,234 @@ class CadEditorViewModel(
         null
     }
 
-    private fun loadProjectOnce() {
+    private fun buildDraftSnapshot(unsynced: Boolean, state: CadEditorUiState = _uiState.value): LocalCadDraft =
+        LocalCadDraft(
+            userId = currentUserId,
+            projectId = projectId,
+            name = state.projectName,
+            shadingMode = state.shadingMode,
+            matcapPreset = state.matcapPreset,
+            gridSnap = state.gridSnap,
+            orthographic = state.camera.orthographic,
+            baseCloudRevision = lastSyncedRevision,
+            hasUnsyncedChanges = unsynced,
+            savedAtMs = System.currentTimeMillis(),
+            objects = state.objects,
+        )
+
+    private fun persistLocalDraftAsync(unsynced: Boolean) {
+        if (!initialized) return
+        val store = activeDraftStore ?: return
+        val snapshot = buildDraftSnapshot(unsynced)
+        draftIoScope.launch {
+            store.saveDraft(snapshot)
+        }
+    }
+
+    private fun persistLocalDraftSync(unsynced: Boolean) {
+        if (!initialized) return
+        val store = activeDraftStore ?: return
+        store.saveDraft(buildDraftSnapshot(unsynced))
+    }
+
+    private fun startLiveCloudSync() {
         viewModelScope.launch {
-            try {
-                val project = repository.observeProject(currentUserId, projectId)
-                    .catch { error ->
-                        val firestoreError = generateSequence(error) { it.cause }
-                            .filterIsInstance<FirebaseFirestoreException>()
-                            .firstOrNull()
-                        if (firestoreError == null && error is CancellationException) throw error
-                        throw (firestoreError ?: error)
+            repository.observeProject(currentUserId, projectId)
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val rootError = firestoreError ?: error
+                    Log.w(TAG, "Cloud observer error for $projectId", rootError)
+                    if (!initialized) {
+                        val localDraft = activeDraftStore?.loadDraft(currentUserId, projectId)
+                        if (localDraft != null) {
+                            val meshes = rebuildAllMeshes(localDraft.objects)
+                            val diagnostics = CadKernelMath.inspectScene(localDraft.objects, meshes)
+                            initialized = true
+                            isDirty = true
+                            _uiState.update {
+                                it.copy(
+                                    isLoading = false,
+                                    loadError = null,
+                                    projectName = localDraft.name,
+                                    objects = localDraft.objects,
+                                    meshes = meshes,
+                                    sceneDiagnostics = diagnostics,
+                                    selectedIds = localDraft.objects.firstOrNull()?.let { f -> listOf(f.objId) } ?: emptyList(),
+                                    shadingMode = localDraft.shadingMode,
+                                    matcapPreset = localDraft.matcapPreset,
+                                    gridSnap = localDraft.gridSnap,
+                                    camera = it.camera.copy(orthographic = localDraft.orthographic),
+                                    syncStatus = CloudSyncStatus.ERROR,
+                                    toastMessage = "Loaded offline local draft — tap Sync Error to retry",
+                                )
+                            }
+                            return@catch
+                        }
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                loadError = rootError.localizedMessage ?: "Failed to load CAD scene",
+                                syncStatus = CloudSyncStatus.ERROR,
+                            )
+                        }
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                syncStatus = CloudSyncStatus.ERROR,
+                                toastMessage = rootError.localizedMessage ?: "Cloud sync interrupted",
+                            )
+                        }
                     }
-                    .first()
-
-                if (project == null) {
-                    _uiState.update {
-                        it.copy(
-                            isLoading = false,
-                            loadError = "Project could not be found in your cloud workspace.",
-                            syncStatus = CloudSyncStatus.ERROR,
-                        )
+                }
+                .collect { project ->
+                    if (project == null) {
+                        if (!initialized) {
+                            _uiState.update {
+                                it.copy(
+                                    isLoading = false,
+                                    loadError = "Project could not be found in your cloud workspace.",
+                                    syncStatus = CloudSyncStatus.ERROR,
+                                )
+                            }
+                        } else {
+                            _uiState.update {
+                                it.copy(
+                                    syncStatus = CloudSyncStatus.ERROR,
+                                    toastMessage = "Project missing from cloud — local edits retained",
+                                )
+                            }
+                        }
+                        return@collect
                     }
-                    return@launch
-                }
 
-                val objs = project.parsedObjects()
-                val meshes = rebuildAllMeshes(objs)
-                val diagnostics = CadKernelMath.inspectScene(objs, meshes)
-                initialized = true
-                _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        loadError = null,
-                        projectName = project.name,
-                        objects = objs,
-                        meshes = meshes,
-                        sceneDiagnostics = diagnostics,
-                        selectedIds = objs.firstOrNull()?.let { first -> listOf(first.objId) } ?: emptyList(),
-                        shadingMode = project.parsedShadingMode(),
-                        matcapPreset = project.parsedMatcapPreset(),
-                        gridSnap = project.gridSnap,
-                        camera = it.camera.copy(orthographic = project.orthographic),
-                        syncStatus = CloudSyncStatus.SYNCED,
-                    )
+                    if (!initialized) {
+                        val localDraft = activeDraftStore?.loadDraft(currentUserId, projectId)
+                        lastSyncedRevision = project.sceneRevision
+                        lastCloudChunkCount = project.chunkCount
+
+                        if (localDraft != null && localDraft.hasUnsyncedChanges) {
+                            val meshes = rebuildAllMeshes(localDraft.objects)
+                            val diagnostics = CadKernelMath.inspectScene(localDraft.objects, meshes)
+                            initialized = true
+                            isDirty = true
+                            _uiState.update {
+                                it.copy(
+                                    isLoading = false,
+                                    loadError = null,
+                                    projectName = localDraft.name,
+                                    objects = localDraft.objects,
+                                    meshes = meshes,
+                                    sceneDiagnostics = diagnostics,
+                                    selectedIds = localDraft.objects.firstOrNull()?.let { f -> listOf(f.objId) } ?: emptyList(),
+                                    shadingMode = localDraft.shadingMode,
+                                    matcapPreset = localDraft.matcapPreset,
+                                    gridSnap = localDraft.gridSnap,
+                                    camera = it.camera.copy(orthographic = localDraft.orthographic),
+                                    syncStatus = CloudSyncStatus.DIRTY,
+                                    toastMessage = "Recovered unsaved local draft",
+                                )
+                            }
+                            scheduleAutoSave(delayMs = 250L)
+                            return@collect
+                        }
+
+                        val objsResult = repository.loadProjectObjects(currentUserId, project)
+                        objsResult.onSuccess { objs ->
+                            val meshes = rebuildAllMeshes(objs)
+                            val diagnostics = CadKernelMath.inspectScene(objs, meshes)
+                            initialized = true
+                            isDirty = false
+                            _uiState.update {
+                                it.copy(
+                                    isLoading = false,
+                                    loadError = null,
+                                    projectName = project.name,
+                                    objects = objs,
+                                    meshes = meshes,
+                                    sceneDiagnostics = diagnostics,
+                                    selectedIds = objs.firstOrNull()?.let { first -> listOf(first.objId) } ?: emptyList(),
+                                    shadingMode = project.parsedShadingMode(),
+                                    matcapPreset = project.parsedMatcapPreset(),
+                                    gridSnap = project.gridSnap,
+                                    camera = it.camera.copy(orthographic = project.orthographic),
+                                    syncStatus = CloudSyncStatus.SYNCED,
+                                )
+                            }
+                            persistLocalDraftAsync(unsynced = false)
+                        }.onFailure { err ->
+                            _uiState.update {
+                                it.copy(
+                                    isLoading = false,
+                                    loadError = err.localizedMessage ?: "Failed to load CAD scene geometry",
+                                    syncStatus = CloudSyncStatus.ERROR,
+                                )
+                            }
+                        }
+                        return@collect
+                    }
+
+                    // Live remote update handling after initial load
+                    val remoteRev = project.sceneRevision
+                    val cur = _uiState.value
+                    val isEchoOfOurSave = remoteRev.isNotBlank() && remoteRev == lastSyncedRevision
+                    val metadataMatches = project.name == cur.projectName &&
+                        project.parsedShadingMode() == cur.shadingMode &&
+                        project.parsedMatcapPreset() == cur.matcapPreset &&
+                        project.gridSnap == cur.gridSnap &&
+                        project.orthographic == cur.camera.orthographic
+                    if (isEchoOfOurSave || (remoteRev.isBlank() && metadataMatches)) {
+                        return@collect
+                    }
+
+                    if (isDirty || isSaving || saveMutex.isLocked) {
+                        if (remoteRev.isNotBlank() && remoteRev != lastNotifiedRemoteRevision) {
+                            lastNotifiedRemoteRevision = remoteRev
+                            _uiState.update {
+                                it.copy(toastMessage = "Cloud change detected — Save to overwrite or reload")
+                            }
+                        }
+                        return@collect
+                    }
+
+                    remoteReloadJob?.cancel()
+                    remoteReloadJob = viewModelScope.launch {
+                        val remoteObjs = repository.loadProjectObjects(currentUserId, project).getOrNull()
+                            ?: return@launch
+                        if (isDirty || isSaving || saveMutex.isLocked) return@launch
+                        val latestState = _uiState.value
+                        val newMeshes = rebuildChangedMeshes(latestState.objects, latestState.meshes, remoteObjs)
+                        val diagnostics = CadKernelMath.inspectScene(remoteObjs, newMeshes)
+                        lastSyncedRevision = remoteRev
+                        lastCloudChunkCount = project.chunkCount
+                        val validIds = remoteObjs.mapTo(HashSet(remoteObjs.size)) { it.objId }
+                        _uiState.update {
+                            it.copy(
+                                projectName = project.name,
+                                objects = remoteObjs,
+                                meshes = newMeshes,
+                                sceneDiagnostics = diagnostics,
+                                sectionResult = computeSectionIfActive(
+                                    remoteObjs,
+                                    newMeshes,
+                                    it.sectionEnabled,
+                                    it.sectionAxis,
+                                    it.sectionOffsetUnits,
+                                ),
+                                selectedIds = it.selectedIds.filter { id -> id in validIds },
+                                shadingMode = project.parsedShadingMode(),
+                                matcapPreset = project.parsedMatcapPreset(),
+                                gridSnap = project.gridSnap,
+                                camera = it.camera.copy(orthographic = project.orthographic),
+                                syncStatus = CloudSyncStatus.SYNCED,
+                                toastMessage = "Synced latest cloud changes",
+                            )
+                        }
+                        persistLocalDraftAsync(unsynced = false)
+                    }
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to load project $projectId", e)
-                _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        loadError = e.localizedMessage ?: "Failed to load CAD scene",
-                        syncStatus = CloudSyncStatus.ERROR,
-                    )
-                }
-            }
         }
     }
 
@@ -289,6 +478,59 @@ class CadEditorViewModel(
         }
         return result
     }
+
+    /**
+     * Reuses existing [CadMesh] object references for unmodified objects so the OpenGL ES
+     * renderer keeps GPU/FloatBuffer caches hot during interactive drags and edits.
+     */
+    private fun rebuildChangedMeshes(
+        prevObjects: List<CadObjectDescriptor>,
+        prevMeshes: Map<String, CadMesh>,
+        nextObjects: List<CadObjectDescriptor>,
+    ): Map<String, CadMesh> {
+        val prevById = prevObjects.associateBy { it.objId }
+        val result = LinkedHashMap<String, CadMesh>(nextObjects.size)
+        for (obj in nextObjects) {
+            val prevObj = prevById[obj.objId]
+            val prevMesh = prevMeshes[obj.objId]
+            if (prevObj != null && prevMesh != null && hasSameGeometry(prevObj, obj)) {
+                result[obj.objId] = prevMesh
+            } else {
+                result[obj.objId] = MeshBuilder.buildMesh(obj)
+            }
+        }
+        return result
+    }
+
+    private fun hasSameGeometry(a: CadObjectDescriptor, b: CadObjectDescriptor): Boolean =
+        a.kind == b.kind &&
+            a.posX == b.posX &&
+            a.posY == b.posY &&
+            a.posZ == b.posZ &&
+            a.rotX == b.rotX &&
+            a.rotY == b.rotY &&
+            a.rotZ == b.rotZ &&
+            a.scaleX == b.scaleX &&
+            a.scaleY == b.scaleY &&
+            a.scaleZ == b.scaleZ &&
+            a.width == b.width &&
+            a.height == b.height &&
+            a.depth == b.depth &&
+            a.radius == b.radius &&
+            a.extrudeHeight == b.extrudeHeight &&
+            a.filletRadius == b.filletRadius &&
+            a.chamferAmount == b.chamferAmount &&
+            a.revolveAngleDeg == b.revolveAngleDeg &&
+            a.revolveAxis == b.revolveAxis &&
+            a.sketchText == b.sketchText &&
+            a.textSizeMm == b.textSizeMm &&
+            a.sketchPlane == b.sketchPlane &&
+            a.customPlaneFrame == b.customPlaneFrame &&
+            a.sketchPoints == b.sketchPoints &&
+            a.surfacingData == b.surfacingData &&
+            a.holeLoops == b.holeLoops &&
+            a.bakedVertices == b.bakedVertices &&
+            a.bakedIndices == b.bakedIndices
 
     private fun pushUndoSnapshot(previousObjects: List<CadObjectDescriptor>) {
         if (undoStack.size >= 60) {
@@ -303,30 +545,46 @@ class CadEditorViewModel(
         newSelectedIds: List<String> = _uiState.value.selectedIds,
         recordUndo: Boolean = true,
         toast: String? = null,
+        liveInteractive: Boolean = false,
     ) {
-        val prev = _uiState.value.objects
+        if (newObjects.size > CadProjectRepository.MAX_SCENE_OBJECTS) {
+            _uiState.update {
+                it.copy(toastMessage = "Scene limit reached (${CadProjectRepository.MAX_SCENE_OBJECTS} objects)")
+            }
+            return
+        }
+        val currentState = _uiState.value
+        val prev = currentState.objects
         if (recordUndo) {
             pushUndoSnapshot(prev)
         }
-        val bounded = newObjects.take(100)
-        val validIds = bounded.map { it.objId }.toSet()
+        val validIds = newObjects.mapTo(HashSet(newObjects.size)) { it.objId }
         val cleanedSelection = newSelectedIds.filter { it in validIds }
-        val newMeshes = rebuildAllMeshes(bounded)
-        val diagnostics = CadKernelMath.inspectScene(bounded, newMeshes)
+        val newMeshes = rebuildChangedMeshes(prev, currentState.meshes, newObjects)
+        val diagnostics = if (liveInteractive) {
+            currentState.sceneDiagnostics
+        } else {
+            CadKernelMath.inspectScene(newObjects, newMeshes)
+        }
+        isDirty = true
 
         _uiState.update {
             it.copy(
-                objects = bounded,
+                objects = newObjects,
                 meshes = newMeshes,
                 selectedIds = cleanedSelection,
                 sceneDiagnostics = diagnostics,
-                sectionResult = computeSectionIfActive(
-                    bounded,
-                    newMeshes,
-                    it.sectionEnabled,
-                    it.sectionAxis,
-                    it.sectionOffsetUnits,
-                ),
+                sectionResult = if (liveInteractive) {
+                    it.sectionResult
+                } else {
+                    computeSectionIfActive(
+                        newObjects,
+                        newMeshes,
+                        it.sectionEnabled,
+                        it.sectionAxis,
+                        it.sectionOffsetUnits,
+                    )
+                },
                 measurePicks = emptyList(),
                 measureReadout = null,
                 canUndo = undoStack.isNotEmpty(),
@@ -335,47 +593,107 @@ class CadEditorViewModel(
                 toastMessage = toast ?: it.toastMessage,
             )
         }
-        scheduleAutoSave()
+        if (!liveInteractive) {
+            persistLocalDraftAsync(unsynced = true)
+            scheduleAutoSave()
+        }
     }
 
-    private fun scheduleAutoSave() {
+    fun finalizeInteractiveDiagnostics() {
+        val state = _uiState.value
+        val diagnostics = CadKernelMath.inspectScene(state.objects, state.meshes)
+        val sec = computeSectionIfActive(
+            state.objects,
+            state.meshes,
+            state.sectionEnabled,
+            state.sectionAxis,
+            state.sectionOffsetUnits,
+        )
+        _uiState.update {
+            it.copy(
+                sceneDiagnostics = diagnostics,
+                sectionResult = sec,
+            )
+        }
+        if (isDirty) {
+            persistLocalDraftAsync(unsynced = true)
+            scheduleAutoSave()
+        }
+    }
+
+    private fun scheduleAutoSave(delayMs: Long = 1100L) {
         if (!initialized) return
         autoSaveJob?.cancel()
         autoSaveJob = viewModelScope.launch {
-            delay(1100L)
+            delay(delayMs)
             saveNow()
         }
     }
 
+    fun retrySync() = saveNow(showToast = true)
+
     fun saveNow(showToast: Boolean = false) {
         if (!initialized) return
         autoSaveJob?.cancel()
-        val state = _uiState.value
+        pendingResave = true
+        persistLocalDraftAsync(unsynced = true)
         _uiState.update { it.copy(syncStatus = CloudSyncStatus.SAVING) }
+
         viewModelScope.launch {
-            val result = repository.saveProjectScene(
-                userId = currentUserId,
-                projectId = projectId,
-                name = state.projectName,
-                shadingMode = state.shadingMode,
-                matcapPreset = state.matcapPreset,
-                gridSnap = state.gridSnap,
-                orthographic = state.camera.orthographic,
-                objects = state.objects,
-            )
-            result.onSuccess {
-                _uiState.update {
-                    it.copy(
-                        syncStatus = CloudSyncStatus.SYNCED,
-                        toastMessage = if (showToast) "Synced to cloud" else it.toastMessage,
+            saveMutex.withLock {
+                while (pendingResave) {
+                    pendingResave = false
+                    isSaving = true
+                    val snap = _uiState.value
+                    val result = repository.saveProjectScene(
+                        userId = currentUserId,
+                        projectId = projectId,
+                        name = snap.projectName,
+                        shadingMode = snap.shadingMode,
+                        matcapPreset = snap.matcapPreset,
+                        gridSnap = snap.gridSnap,
+                        orthographic = snap.camera.orthographic,
+                        objects = snap.objects,
+                        previousChunkCount = lastCloudChunkCount,
                     )
-                }
-            }.onFailure { err ->
-                _uiState.update {
-                    it.copy(
-                        syncStatus = CloudSyncStatus.ERROR,
-                        toastMessage = err.localizedMessage ?: "Cloud sync failed",
-                    )
+                    isSaving = false
+
+                    if (result.isSuccess) {
+                        val (savedRevision, savedChunks) = result.getOrThrow()
+                        lastSyncedRevision = savedRevision
+                        lastCloudChunkCount = savedChunks
+                        val latest = _uiState.value
+                        val unchangedSinceSnapshot = latest.objects === snap.objects &&
+                            latest.projectName == snap.projectName &&
+                            latest.shadingMode == snap.shadingMode &&
+                            latest.matcapPreset == snap.matcapPreset &&
+                            latest.gridSnap == snap.gridSnap &&
+                            latest.camera.orthographic == snap.camera.orthographic
+                        if (!pendingResave && unchangedSinceSnapshot) {
+                            isDirty = false
+                            activeDraftStore?.markSynced(currentUserId, projectId, savedRevision)
+                            _uiState.update {
+                                it.copy(
+                                    syncStatus = CloudSyncStatus.SYNCED,
+                                    toastMessage = if (showToast) "Synced to cloud" else it.toastMessage,
+                                )
+                            }
+                        } else {
+                            pendingResave = true
+                        }
+                    } else {
+                        val err = result.exceptionOrNull()
+                        pendingResave = false
+                        isDirty = true
+                        persistLocalDraftAsync(unsynced = true)
+                        _uiState.update {
+                            it.copy(
+                                syncStatus = CloudSyncStatus.ERROR,
+                                toastMessage = err?.localizedMessage
+                                    ?: "Cloud sync failed — local draft saved; tap Sync Error to retry",
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -383,10 +701,12 @@ class CadEditorViewModel(
 
     fun undo() {
         val prev = undoStack.removeLastOrNull() ?: return
-        redoStack.addLast(_uiState.value.objects)
-        val meshes = rebuildAllMeshes(prev)
+        val cur = _uiState.value
+        redoStack.addLast(cur.objects)
+        val meshes = rebuildChangedMeshes(cur.objects, cur.meshes, prev)
         val diagnostics = CadKernelMath.inspectScene(prev, meshes)
-        val validIds = prev.map { it.objId }.toSet()
+        val validIds = prev.mapTo(HashSet(prev.size)) { it.objId }
+        isDirty = true
         _uiState.update {
             it.copy(
                 objects = prev,
@@ -402,15 +722,18 @@ class CadEditorViewModel(
                 toastMessage = "Undid action",
             )
         }
+        persistLocalDraftAsync(unsynced = true)
         scheduleAutoSave()
     }
 
     fun redo() {
         val next = redoStack.removeLastOrNull() ?: return
-        undoStack.addLast(_uiState.value.objects)
-        val meshes = rebuildAllMeshes(next)
+        val cur = _uiState.value
+        undoStack.addLast(cur.objects)
+        val meshes = rebuildChangedMeshes(cur.objects, cur.meshes, next)
         val diagnostics = CadKernelMath.inspectScene(next, meshes)
-        val validIds = next.map { it.objId }.toSet()
+        val validIds = next.mapTo(HashSet(next.size)) { it.objId }
+        isDirty = true
         _uiState.update {
             it.copy(
                 objects = next,
@@ -426,6 +749,7 @@ class CadEditorViewModel(
                 toastMessage = "Redid action",
             )
         }
+        persistLocalDraftAsync(unsynced = true)
         scheduleAutoSave()
     }
 
@@ -436,16 +760,20 @@ class CadEditorViewModel(
     fun renameProject(newName: String) {
         val safe = newName.trim().take(80)
         if (safe.isEmpty()) return
+        isDirty = true
         _uiState.update { it.copy(projectName = safe, syncStatus = CloudSyncStatus.DIRTY) }
         saveNow(showToast = true)
     }
 
     fun setShadingMode(mode: ShadingMode) {
+        isDirty = true
         _uiState.update { it.copy(shadingMode = mode, syncStatus = CloudSyncStatus.DIRTY) }
+        persistLocalDraftAsync(unsynced = true)
         scheduleAutoSave()
     }
 
     fun setMatcapPreset(preset: MatcapPreset) {
+        isDirty = true
         _uiState.update {
             it.copy(
                 shadingMode = ShadingMode.MATCAP,
@@ -453,10 +781,12 @@ class CadEditorViewModel(
                 syncStatus = CloudSyncStatus.DIRTY,
             )
         }
+        persistLocalDraftAsync(unsynced = true)
         scheduleAutoSave()
     }
 
     fun toggleGridSnap() {
+        isDirty = true
         _uiState.update {
             val nextSnap = !it.gridSnap
             it.copy(
@@ -465,6 +795,7 @@ class CadEditorViewModel(
                 toastMessage = if (nextSnap) "Grid Snap ON" else "Grid Snap OFF",
             )
         }
+        persistLocalDraftAsync(unsynced = true)
         scheduleAutoSave()
     }
 
@@ -489,6 +820,7 @@ class CadEditorViewModel(
     }
 
     fun setMoveSnapMm(mm: Float) {
+        isDirty = true
         _uiState.update {
             it.copy(
                 moveSnapMm = mm,
@@ -496,10 +828,12 @@ class CadEditorViewModel(
                 syncStatus = CloudSyncStatus.DIRTY,
             )
         }
+        persistLocalDraftAsync(unsynced = true)
         scheduleAutoSave()
     }
 
     fun setRotateSnapDeg(deg: Float) {
+        isDirty = true
         _uiState.update {
             it.copy(
                 rotateSnapDeg = deg,
@@ -507,10 +841,12 @@ class CadEditorViewModel(
                 syncStatus = CloudSyncStatus.DIRTY,
             )
         }
+        persistLocalDraftAsync(unsynced = true)
         scheduleAutoSave()
     }
 
     fun setScaleSnapStep(step: Float) {
+        isDirty = true
         _uiState.update {
             it.copy(
                 scaleSnapStep = step,
@@ -518,10 +854,12 @@ class CadEditorViewModel(
                 syncStatus = CloudSyncStatus.DIRTY,
             )
         }
+        persistLocalDraftAsync(unsynced = true)
         scheduleAutoSave()
     }
 
     fun toggleProjection() {
+        isDirty = true
         _uiState.update {
             val nextOrtho = !it.camera.orthographic
             it.copy(
@@ -530,6 +868,7 @@ class CadEditorViewModel(
                 toastMessage = if (nextOrtho) "Orthographic camera" else "Perspective camera",
             )
         }
+        persistLocalDraftAsync(unsynced = true)
         scheduleAutoSave()
     }
 
@@ -568,7 +907,7 @@ class CadEditorViewModel(
     fun zoomCamera(scaleFactor: Float) {
         _uiState.update {
             val cam = it.camera
-            val nextDist = (cam.distance / scaleFactor).coerceIn(2.2f, 36f)
+            val nextDist = (cam.distance / scaleFactor).coerceIn(0.6f, 250f)
             it.copy(camera = cam.copy(distance = nextDist))
         }
     }
@@ -576,13 +915,47 @@ class CadEditorViewModel(
     fun frameSelection() {
         val state = _uiState.value
         val selected = state.primarySelected
-        val newTarget = when {
-            selected == null -> Vec3(0f, 0.5f, 0f)
-            selected.kind == CadKind.GROUP -> SceneHierarchy.groupCentroid(selected.objId, state.objects, state.meshes)
-            else -> state.meshes[selected.objId]?.center ?: Vec3(selected.posX, selected.posY, selected.posZ)
+        val byId = state.objects.associateBy { it.objId }
+
+        val targetMeshes: List<CadMesh> = when {
+            selected == null -> state.objects
+                .filter { it.kind.isGeometryKind && SceneHierarchy.isEffectivelyVisible(it, byId) }
+                .mapNotNull { state.meshes[it.objId] }
+            selected.kind == CadKind.GROUP -> SceneHierarchy.descendantIds(selected.objId, state.objects)
+                .mapNotNull { state.meshes[it] }
+            else -> listOfNotNull(state.meshes[selected.objId])
         }
+
+        val (newTarget, halfExtent) = if (targetMeshes.isNotEmpty()) {
+            var minX = Float.POSITIVE_INFINITY
+            var minY = Float.POSITIVE_INFINITY
+            var minZ = Float.POSITIVE_INFINITY
+            var maxX = Float.NEGATIVE_INFINITY
+            var maxY = Float.NEGATIVE_INFINITY
+            var maxZ = Float.NEGATIVE_INFINITY
+            for (m in targetMeshes) {
+                minX = min(minX, m.boundsMin.x)
+                minY = min(minY, m.boundsMin.y)
+                minZ = min(minZ, m.boundsMin.z)
+                maxX = max(maxX, m.boundsMax.x)
+                maxY = max(maxY, m.boundsMax.y)
+                maxZ = max(maxZ, m.boundsMax.z)
+            }
+            val center = Vec3((minX + maxX) * 0.5f, (minY + maxY) * 0.5f, (minZ + maxZ) * 0.5f)
+            val dx = maxX - minX
+            val dy = maxY - minY
+            val dz = maxZ - minZ
+            val radius = (sqrt(dx * dx + dy * dy + dz * dz) * 0.5f).coerceAtLeast(0.75f)
+            center to radius
+        } else {
+            val fallbackTarget = selected?.let { Vec3(it.posX, it.posY, it.posZ) } ?: Vec3(0f, 0.5f, 0f)
+            fallbackTarget to 2.2f
+        }
+
+        val halfFovRad = (state.camera.fovDeg * 0.5f) * (PI.toFloat() / 180f)
+        val fitDist = ((halfExtent / max(0.1f, sin(halfFovRad))) * 1.25f).coerceIn(1.8f, 220f)
         _uiState.update {
-            it.copy(camera = it.camera.copy(target = newTarget, distance = 8.5f))
+            it.copy(camera = it.camera.copy(target = newTarget, distance = fitDist))
         }
     }
 
@@ -1019,17 +1392,15 @@ class CadEditorViewModel(
         val frame = state.activeSketchFrame
         val s2 = frame.toPlane2D(startWorld)
         val e2 = frame.toPlane2D(endWorld)
-        val center2 = (s2 + e2) * 0.5f
-        val center = frame.toWorld3D(center2, offset = 0.004f)
-        val uSpan = abs(e2.u - s2.u)
-        val vSpan = abs(e2.v - s2.v)
-
-        if (max(uSpan, vSpan) < 0.25f) return
 
         val count = state.objects.count { it.kind.isSketchKind } + 1
         val storedFrame = state.customSketchPlaneFrame?.copy(originX = 0f, originY = 0f, originZ = 0f)
         val newObj = if (isCircle) {
-            val radius = (sqrt(uSpan * uSpan + vSpan * vSpan) * 0.5f).coerceIn(0.25f, 8f)
+            val du = e2.u - s2.u
+            val dv = e2.v - s2.v
+            val dragRadius = sqrt(du * du + dv * dv)
+            if (dragRadius < 0.25f) return
+            val center = frame.toWorld3D(s2, offset = 0.004f)
             CadObjectDescriptor(
                 objId = "circle_${System.currentTimeMillis()}",
                 name = "Circle $count",
@@ -1037,13 +1408,18 @@ class CadEditorViewModel(
                 posX = center.x,
                 posY = center.y,
                 posZ = center.z,
-                radius = radius,
+                radius = dragRadius.coerceIn(0.25f, 12f),
                 extrudeHeight = 0f,
                 sketchPlane = state.sketchPlane,
                 customPlaneFrame = storedFrame,
                 colorHex = 0xFF22D3EEL,
             )
         } else {
+            val center2 = (s2 + e2) * 0.5f
+            val center = frame.toWorld3D(center2, offset = 0.004f)
+            val uSpan = abs(e2.u - s2.u)
+            val vSpan = abs(e2.v - s2.v)
+            if (max(uSpan, vSpan) < 0.25f) return
             CadObjectDescriptor(
                 objId = "rect_${System.currentTimeMillis()}",
                 name = "Rect $count",
@@ -1069,8 +1445,10 @@ class CadEditorViewModel(
 
     fun spawnPrimitive(kind: CadKind) {
         val state = _uiState.value
-        if (state.objects.size >= 100) {
-            _uiState.update { it.copy(toastMessage = "Scene limit reached (100 objects)") }
+        if (state.objects.size >= CadProjectRepository.MAX_SCENE_OBJECTS) {
+            _uiState.update {
+                it.copy(toastMessage = "Scene limit reached (${CadProjectRepository.MAX_SCENE_OBJECTS} objects)")
+            }
             return
         }
         val activeGroupId = state.primarySelected?.takeIf { it.kind == CadKind.GROUP }?.objId
@@ -1283,8 +1661,10 @@ class CadEditorViewModel(
 
     fun createGroup(groupSelected: Boolean = true) {
         val state = _uiState.value
-        if (state.objects.size >= 100) {
-            _uiState.update { it.copy(toastMessage = "Scene limit reached (100 objects)") }
+        if (state.objects.size >= CadProjectRepository.MAX_SCENE_OBJECTS) {
+            _uiState.update {
+                it.copy(toastMessage = "Scene limit reached (${CadProjectRepository.MAX_SCENE_OBJECTS} objects)")
+            }
             return
         }
         val groupIdx = state.objects.count { it.kind == CadKind.GROUP } + 1
@@ -1339,6 +1719,7 @@ class CadEditorViewModel(
     }
 
     fun toggleGroupExpanded(groupId: String) {
+        isDirty = true
         val next = _uiState.value.objects.map { obj ->
             if (obj.objId == groupId && obj.kind == CadKind.GROUP) {
                 obj.copy(collapsed = !obj.collapsed)
@@ -1352,6 +1733,7 @@ class CadEditorViewModel(
                 syncStatus = CloudSyncStatus.DIRTY,
             )
         }
+        persistLocalDraftAsync(unsynced = true)
         scheduleAutoSave()
     }
 
@@ -1768,7 +2150,7 @@ class CadEditorViewModel(
             startObj.copy(chamferAmount = snapped, filletRadius = 0f)
         }
         val nextList = state.objects.map { if (it.objId == startObj.objId) updated else it }
-        commitObjectsChange(nextList, state.selectedIds, recordUndo = false)
+        commitObjectsChange(nextList, state.selectedIds, recordUndo = false, liveInteractive = true)
         val label = if (isFillet) {
             String.format(Locale.US, "Fillet R %.1f mm", snapped * 10f)
         } else {
@@ -1780,10 +2162,12 @@ class CadEditorViewModel(
     fun endEdgeBevelDrag() {
         bevelDragStartObj = null
         _uiState.update { it.copy(gizmoDeltaLabel = null) }
+        finalizeInteractiveDiagnostics()
     }
 
     fun updateSelectedWithLivePreview(
         recordUndoNow: Boolean = false,
+        liveInteractive: Boolean = false,
         transform: (CadObjectDescriptor) -> CadObjectDescriptor,
     ) {
         val state = _uiState.value
@@ -1799,6 +2183,7 @@ class CadEditorViewModel(
             newObjects = nextList,
             newSelectedIds = state.selectedIds,
             recordUndo = recordUndoNow,
+            liveInteractive = liveInteractive,
         )
     }
 
@@ -1920,7 +2305,7 @@ class CadEditorViewModel(
         } else {
             state.objects.map { if (it.objId == startObj.objId) result.descriptor else it }
         }
-        commitObjectsChange(nextList, state.selectedIds, recordUndo = false)
+        commitObjectsChange(nextList, state.selectedIds, recordUndo = false, liveInteractive = true)
         _uiState.update {
             it.copy(
                 gizmoDeltaLabel = result.deltaLabel,
@@ -1941,6 +2326,7 @@ class CadEditorViewModel(
                 snapIndicator = null,
             )
         }
+        finalizeInteractiveDiagnostics()
     }
 
     fun toggleObjectVisibility(objId: String) {
@@ -2334,8 +2720,10 @@ class CadEditorViewModel(
             _uiState.update { it.copy(toastMessage = "Duplicate individual items or create a new group") }
             return
         }
-        if (state.objects.size >= 100) {
-            _uiState.update { it.copy(toastMessage = "Scene limit reached (100 objects)") }
+        if (state.objects.size >= CadProjectRepository.MAX_SCENE_OBJECTS) {
+            _uiState.update {
+                it.copy(toastMessage = "Scene limit reached (${CadProjectRepository.MAX_SCENE_OBJECTS} objects)")
+            }
             return
         }
         val copy = target.copy(
@@ -2400,9 +2788,16 @@ class CadEditorViewModel(
         }
     }
 
+    fun showMessage(message: String) {
+        _uiState.update { it.copy(toastMessage = message) }
+    }
+
     override fun onCleared() {
         super.onCleared()
         autoSaveJob?.cancel()
+        if (initialized && isDirty) {
+            persistLocalDraftSync(unsynced = true)
+        }
     }
 
     private companion object {
