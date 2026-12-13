@@ -22,23 +22,6 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Ensure debug keystore exists for CI
-        run: |
-          if [ ! -f debug.keystore ]; then
-            keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-          fi
-
-      - name: Ensure Google Services resource placeholder if missing in fork PRs
-        run: |
-          if [ ! -f app/google-services.json ]; then
-            mkdir -p app/src/debug/res/values
-            cat << 'EOF' > app/src/debug/res/values/ci_google_services.xml
-          <resources>
-              <string name="default_web_client_id" translatable="false">000000000000-ciplaceholder.apps.googleusercontent.com</string>
-          </resources>
-          EOF
-          fi
-
       - name: Assemble Debug APK
         run: ./gradlew :app:assembleDebug
 

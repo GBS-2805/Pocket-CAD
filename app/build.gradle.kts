@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.io.File
 
 plugins {
   alias(libs.plugins.android.application)
@@ -79,6 +80,59 @@ secrets {
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
+
+abstract class EnsureDebugKeystoreTask : org.gradle.api.DefaultTask() {
+  @get:org.gradle.api.tasks.OutputFile
+  abstract val keystoreFile: org.gradle.api.file.RegularFileProperty
+
+  @org.gradle.api.tasks.TaskAction
+  fun generate() {
+    val target = keystoreFile.get().asFile
+    if (target.exists()) return
+    target.parentFile?.mkdirs()
+
+    val javaHome = File(System.getProperty("java.home"))
+    val isWindows = System.getProperty("os.name").lowercase().contains("win")
+    val exeName = if (isWindows) "keytool.exe" else "keytool"
+    val keytoolBin = File(javaHome, "bin/$exeName")
+      .takeIf { it.isFile }
+      ?.absolutePath
+      ?: exeName
+
+    val process = ProcessBuilder(
+      keytoolBin,
+      "-genkeypair",
+      "-v",
+      "-keystore", target.absolutePath,
+      "-storepass", "android",
+      "-alias", "androiddebugkey",
+      "-keypass", "android",
+      "-keyalg", "RSA",
+      "-keysize", "2048",
+      "-validity", "10000",
+      "-dname", "CN=Android Debug,O=Android,C=US",
+    ).redirectErrorStream(true).start()
+
+    val output = process.inputStream.bufferedReader().readText()
+    val exitCode = process.waitFor()
+    if (exitCode != 0 || !target.exists()) {
+      throw GradleException("Failed to generate debug.keystore using $keytoolBin (exit=$exitCode):\n$output")
+    }
+  }
+}
+
+val ensureDebugKeystore = tasks.register<EnsureDebugKeystoreTask>("ensureDebugKeystore") {
+  description = "Generates debug.keystore in the root project directory if missing."
+  group = "build setup"
+  keystoreFile.set(rootProject.layout.projectDirectory.file("debug.keystore"))
+  onlyIf { task -> !(task as EnsureDebugKeystoreTask).keystoreFile.get().asFile.exists() }
+}
+
+tasks.configureEach {
+  if (name == "validateSigningDebug" || name == "packageDebug" || name == "packageDebugAndroidTest") {
+    dependsOn(ensureDebugKeystore)
+  }
+}
 
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.

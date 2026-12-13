@@ -11,21 +11,26 @@ Formia is a Kotlin + Jetpack Compose + OpenGL ES 3.0 parametric & direct-modelin
 
 ## Clean Checkout Setup
 
-The project compiles with the Google Services plugin configured (`MissingGoogleServicesStrategy.WARN`), and Google Sign-In requires your own Firebase configuration:
+Debug builds (`./gradlew :app:assembleDebug`) compile and package out of the box without `app/google-services.json` or a pre-existing `debug.keystore`:
 
-1. Create a Firebase project with **Authentication (Google Sign-In)** and **Cloud Firestore** enabled.
-2. Download `google-services.json` for application ID `com.aistudio.formiacad.kqxrmv` and place it at `app/google-services.json` (which generates `default_web_client_id`).
-3. Ensure `app/src/main/res/values/firestore_config.xml` or `firebase-blueprint.json` matches your Firestore database ID (`firestore_database_id`).
-4. Deploy security rules before publishing:
-   ```bash
-   firebase deploy --only firestore:rules
-   ```
+- **Automatic debug keystore**: Gradle's `ensureDebugKeystore` task automatically creates `debug.keystore` in the repository root before `:app:validateSigningDebug` using the current JDK's `keytool` (works on Linux, macOS, and Windows). If you want to create it manually without Gradle, run:
+  ```bash
+  keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+  ```
+- **Firebase & Google Sign-In**: Without `app/google-services.json`, the debug build still succeeds and launches a setup notice screen instead of crashing. Google Sign-In (`default_web_client_id`) and Cloud Firestore sync require the real `app/google-services.json` file:
+  1. Create a Firebase project with **Authentication (Google Sign-In)** and **Cloud Firestore** enabled.
+  2. Download `google-services.json` for application ID `com.aistudio.formiacad.kqxrmv` and place it at `app/google-services.json` (which generates `default_web_client_id`).
+  3. Ensure `app/src/main/res/values/firebase_applet_config.xml` or `firebase-blueprint.json` matches your Firestore database ID (`firestore_database_id`).
+  4. Deploy security rules before publishing:
+     ```bash
+     firebase deploy --only firestore:rules
+     ```
 
 ## Running Tests & Verification
 
-### JVM Unit Tests (Kernel, Codec, Draft Store & Section Math)
+### JVM Unit Tests (Kernel, Codec, Draft Store, Section Math & Robolectric)
 
-Requires JDK 17–21 (CI uses JDK 21 for Robolectric Android SDK 36):
+Requires **JDK 21** because `ExampleRobolectricTest` targets Android SDK 36 (`@Config(sdk = [36])`), which requires Java 21 in Robolectric:
 
 ```bash
 ./gradlew :app:testDebugUnitTest
