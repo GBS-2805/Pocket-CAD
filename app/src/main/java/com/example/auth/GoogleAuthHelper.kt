@@ -43,6 +43,10 @@ private fun resolveWebClientId(context: Context): String? {
         ?.takeIf { it.isNotBlank() }
 }
 
+fun isGoogleSignInConfigured(context: Context): Boolean =
+    FirebaseApp.getApps(context.applicationContext).isNotEmpty() &&
+        resolveWebClientId(context) != null
+
 internal tailrec fun Context?.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()

@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -102,14 +103,15 @@ import com.example.viewmodel.CadTool
 import com.example.viewmodel.ProjectsViewModel
 import com.example.viewmodel.TransformAxis
 import com.example.viewmodel.UiState
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
 import java.text.SimpleDateFormat
 import java.util.Locale
 
 @Composable
 fun StudioHubScreen(
     viewModel: ProjectsViewModel,
+    isCloudMode: Boolean = false,
+    userLabel: String = stringResource(R.string.hub_local_workspace),
+    onSignInClick: () -> Unit = {},
     onOpenProject: (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -126,11 +128,6 @@ fun StudioHubScreen(
     var showOssLicenses by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<CadProject?>(null) }
     var deleteTarget by remember { mutableStateOf<CadProject?>(null) }
-
-    val user = Firebase.auth.currentUser
-    val userLabel = user?.displayName?.takeIf { it.isNotBlank() }
-        ?: user?.email?.substringBefore("@")
-        ?: "Designer"
 
     LaunchedEffect(statusMessage) {
         statusMessage?.let { msg ->
@@ -214,19 +211,43 @@ fun StudioHubScreen(
                     }
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = StudioCarbon,
-                    border = BorderStroke(1.dp, StudioOutline),
-                ) {
-                    IconButton(
-                        onClick = { signOut(credentialManager, scope) },
-                        modifier = Modifier.testTag("sign_out_button"),
+                if (isCloudMode) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = StudioCarbon,
+                        border = BorderStroke(1.dp, StudioOutline),
+                    ) {
+                        IconButton(
+                            onClick = { signOut(credentialManager, scope) },
+                            modifier = Modifier.testTag("sign_out_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Logout,
+                                contentDescription = stringResource(R.string.cd_sign_out),
+                                tint = StudioTextSecondary,
+                            )
+                        }
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = onSignInClick,
+                        border = BorderStroke(1.dp, StudioOutline),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("optional_sign_in_button"),
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Logout,
-                            contentDescription = stringResource(R.string.cd_sign_out),
+                            imageVector = Icons.Rounded.AccountCircle,
+                            contentDescription = stringResource(R.string.cd_optional_sign_in),
                             tint = StudioTextSecondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.action_optional_sign_in),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
                         )
                     }
                 }
@@ -724,7 +745,13 @@ private fun ProjectCard(
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Text(
-                                text = if (project.chunkCount > 0) "Cloud Geometry · ${project.chunkCount} chunk${if (project.chunkCount == 1) "" else "s"}" else "Empty Studio",
+                                text = when {
+                                    project.chunkCount > 0 ->
+                                        "Cloud Geometry · ${project.chunkCount} chunk${if (project.chunkCount == 1) "" else "s"}"
+                                    project.objectCount > 0L ->
+                                        "On-Device Scene · ${project.objectCount} obj"
+                                    else -> "Empty Studio"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = PrecisionAmber,
                             )

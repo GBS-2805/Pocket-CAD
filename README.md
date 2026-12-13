@@ -17,7 +17,7 @@ Debug builds (`./gradlew :app:assembleDebug`) compile and package out of the box
   ```bash
   keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
   ```
-- **Firebase & Google Sign-In**: Without `app/google-services.json`, the debug build still succeeds and launches a setup notice screen instead of crashing. Google Sign-In (`default_web_client_id`) and Cloud Firestore sync require the real `app/google-services.json` file:
+- **Optional Firebase & Google Sign-In**: Formia does **not** require `app/google-services.json` or Google Sign-In to launch or model 3D scenes. Without Firebase (or when signed out), Formia opens directly into an on-device **Local Workspace** backed by `LocalCadProjectStore` / `LocalDraftStore` with full scene creation, curated samples, editing, and OBJ/STL export. To enable optional Google Sign-In (`default_web_client_id`) and Cloud Firestore sync from the Studio Hub **Cloud** button:
   1. Create a Firebase project with **Authentication (Google Sign-In)** and **Cloud Firestore** enabled.
   2. Download `google-services.json` for application ID `com.aistudio.formiacad.kqxrmv` and place it at `app/google-services.json` (which generates `default_web_client_id`).
   3. Ensure `app/src/main/res/values/firebase_applet_config.xml` or `firebase-blueprint.json` matches your Firestore database ID (`firestore_database_id`).

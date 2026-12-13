@@ -5,7 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.CadObjectDescriptor
 import com.example.data.CadProject
-import com.example.data.CadProjectRepository
+import com.example.data.CadProjectStore
 import com.example.data.CuratedSampleTemplate
 import com.example.data.LocalDraftStore
 import com.example.data.MatcapPreset
@@ -29,7 +29,7 @@ sealed interface UiState<out T> {
 }
 
 class ProjectsViewModel(
-    private val repository: CadProjectRepository,
+    private val repository: CadProjectStore,
     private val currentUserId: String,
     private val localDraftStore: LocalDraftStore? = null,
 ) : ViewModel() {

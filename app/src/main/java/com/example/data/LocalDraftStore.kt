@@ -2,6 +2,10 @@ package com.example.data
 
 import android.content.Context
 import android.util.Log
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
@@ -23,12 +27,15 @@ data class LocalCadDraft(
 )
 
 /**
- * Atomic on-device draft persistence so work edited right before process termination
- * or while offline is immediately recoverable on next launch without silent data loss.
+ * Atomic on-device draft and local-workspace persistence so scenes edited offline,
+ * without Firebase/Sign-In, or right before process termination are preserved cleanly.
  */
 class LocalDraftStore(private val draftsDir: File) {
 
     constructor(context: Context) : this(File(context.applicationContext.filesDir, "cad_drafts"))
+
+    private val _updates = MutableStateFlow(0L)
+    val updates: StateFlow<Long> = _updates.asStateFlow()
 
     fun saveDraft(draft: LocalCadDraft) {
         if (draft.userId.isBlank() || draft.projectId.isBlank()) return
@@ -59,6 +66,7 @@ class LocalDraftStore(private val draftsDir: File) {
                 target.writeBytes(baos.toByteArray())
                 tmp.delete()
             }
+            _updates.update { it + 1L }
         }.onFailure { err ->
             runCatching { Log.w(TAG, "Failed writing local CAD draft for ${draft.projectId}", err) }
         }
@@ -67,6 +75,22 @@ class LocalDraftStore(private val draftsDir: File) {
     fun loadDraft(userId: String, projectId: String): LocalCadDraft? {
         if (userId.isBlank() || projectId.isBlank()) return null
         val target = draftFile(userId, projectId)
+        return loadDraftFromFile(target)
+    }
+
+    fun listDrafts(userId: String): List<LocalCadDraft> {
+        if (userId.isBlank() || !draftsDir.exists() || !draftsDir.isDirectory) return emptyList()
+        val prefix = "${sanitizeSegment(userId)}__"
+        val files = draftsDir.listFiles { file ->
+            file.isFile && file.name.startsWith(prefix) && file.name.endsWith(".draft")
+        } ?: return emptyList()
+        return files
+            .mapNotNull { loadDraftFromFile(it) }
+            .filter { it.userId == userId }
+            .sortedByDescending { it.savedAtMs }
+    }
+
+    private fun loadDraftFromFile(target: File): LocalCadDraft? {
         if (!target.exists() || !target.isFile) return null
         return runCatching {
             val raw = target.readBytes()
@@ -105,7 +129,7 @@ class LocalDraftStore(private val draftsDir: File) {
                 )
             }
         }.onFailure { err ->
-            runCatching { Log.w(TAG, "Failed loading local CAD draft for $projectId", err) }
+            runCatching { Log.w(TAG, "Failed loading local CAD draft ${target.name}", err) }
         }.getOrNull()
     }
 
@@ -123,17 +147,20 @@ class LocalDraftStore(private val draftsDir: File) {
     fun deleteDraft(userId: String, projectId: String) {
         if (userId.isBlank() || projectId.isBlank()) return
         runCatching {
-            draftFile(userId, projectId).delete()
+            if (draftFile(userId, projectId).delete()) {
+                _updates.update { it + 1L }
+            }
         }
     }
 
     private fun draftFile(userId: String, projectId: String): File =
         File(draftsDir, safeFileName(userId, projectId))
 
-    private fun safeFileName(userId: String, projectId: String): String {
-        val sanitize = { s: String -> s.replace(Regex("[^a-zA-Z0-9._-]"), "_") }
-        return "${sanitize(userId)}__${sanitize(projectId)}.draft"
-    }
+    private fun sanitizeSegment(segment: String): String =
+        segment.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+
+    private fun safeFileName(userId: String, projectId: String): String =
+        "${sanitizeSegment(userId)}__${sanitizeSegment(projectId)}.draft"
 
     private companion object {
         const val TAG = "LocalDraftStore"

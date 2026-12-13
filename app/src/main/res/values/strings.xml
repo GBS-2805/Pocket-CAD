@@ -37,4 +37,8 @@
     <string name="cd_open_onboarding">Open CAD Gesture Onboarding Guide</string>
     <string name="cd_toggle_section">Toggle Planar Section Cut</string>
     <string name="cd_oss_licenses">View Open Source Licenses</string>
+    <string name="action_continue_locally">Continue Locally (No Sign-In)</string>
+    <string name="action_optional_sign_in">Cloud</string>
+    <string name="cd_optional_sign_in">Optional Google Sign-In for cloud sync</string>
+    <string name="hub_local_workspace">Local Workspace · On-device</string>
 </resources>

@@ -22,7 +22,7 @@ import java.util.UUID
 class CadProjectRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth,
-) {
+) : CadProjectStore {
     constructor(context: Context) : this(
         FirebaseFirestore.getInstance(
             context.applicationContext.getString(R.string.firestore_database_id)
@@ -43,7 +43,7 @@ class CadProjectRepository(
     private fun generateRevision(): String =
         UUID.randomUUID().toString().replace("-", "").take(24)
 
-    fun observeProjects(userId: String): Flow<List<CadProject>> = flow {
+    override fun observeProjects(userId: String): Flow<List<CadProject>> = flow {
         val uid = requireUserId(userId)
         val path = "users/$uid/projects"
         emitAll(
@@ -69,7 +69,7 @@ class CadProjectRepository(
         )
     }
 
-    fun observeProject(userId: String, projectId: String): Flow<CadProject?> = flow {
+    override fun observeProject(userId: String, projectId: String): Flow<CadProject?> = flow {
         val uid = requireUserId(userId)
         require(projectId.isNotBlank()) { "Project ID must not be blank" }
         val docRef = db.collection("users").document(uid).collection("projects").document(projectId)
@@ -96,7 +96,7 @@ class CadProjectRepository(
         )
     }
 
-    suspend fun loadProjectObjects(userId: String, project: CadProject): Result<List<CadObjectDescriptor>> {
+    override suspend fun loadProjectObjects(userId: String, project: CadProject): Result<List<CadObjectDescriptor>> {
         if (project.chunkCount <= 0) {
             return Result.success(project.parsedObjects())
         }
@@ -130,14 +130,14 @@ class CadProjectRepository(
         }
     }
 
-    suspend fun createProject(
+    override suspend fun createProject(
         userId: String,
         name: String,
-        shadingMode: ShadingMode = ShadingMode.MATCAP,
-        matcapPreset: MatcapPreset = MatcapPreset.TITANIUM,
-        gridSnap: Boolean = true,
-        orthographic: Boolean = false,
-        objects: List<CadObjectDescriptor> = emptyList(),
+        shadingMode: ShadingMode,
+        matcapPreset: MatcapPreset,
+        gridSnap: Boolean,
+        orthographic: Boolean,
+        objects: List<CadObjectDescriptor>,
     ): Result<String> {
         var docPath = "users/$userId/projects"
         return try {
@@ -191,7 +191,7 @@ class CadProjectRepository(
         }
     }
 
-    suspend fun renameProject(userId: String, projectId: String, newName: String): Result<Unit> {
+    override suspend fun renameProject(userId: String, projectId: String, newName: String): Result<Unit> {
         var docPath = "users/$userId/projects/$projectId"
         return try {
             val uid = requireUserId(userId)
@@ -215,7 +215,7 @@ class CadProjectRepository(
         }
     }
 
-    suspend fun saveProjectScene(
+    override suspend fun saveProjectScene(
         userId: String,
         projectId: String,
         name: String,
@@ -224,7 +224,7 @@ class CadProjectRepository(
         gridSnap: Boolean,
         orthographic: Boolean,
         objects: List<CadObjectDescriptor>,
-        previousChunkCount: Int = 0,
+        previousChunkCount: Int,
     ): Result<Pair<String, Int>> {
         var docPath = "users/$userId/projects/$projectId"
         return try {
@@ -284,7 +284,7 @@ class CadProjectRepository(
         }
     }
 
-    suspend fun duplicateProject(userId: String, source: CadProject): Result<String> {
+    override suspend fun duplicateProject(userId: String, source: CadProject): Result<String> {
         val loadedObjects = loadProjectObjects(userId, source).getOrElse { err ->
             return Result.failure(err)
         }
@@ -300,7 +300,7 @@ class CadProjectRepository(
         )
     }
 
-    suspend fun deleteProject(userId: String, projectId: String): Result<Unit> {
+    override suspend fun deleteProject(userId: String, projectId: String): Result<Unit> {
         var docPath = "users/$userId/projects/$projectId"
         return try {
             val uid = requireUserId(userId)

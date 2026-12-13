@@ -1,5 +1,6 @@
 package com.example.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -35,6 +36,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -62,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import com.example.R
 import com.example.auth.attemptAutoSignIn
+import com.example.auth.isGoogleSignInConfigured
 import com.example.auth.onGoogleSignInClicked
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.PrecisionAmber
@@ -74,16 +77,24 @@ import com.example.ui.theme.StudioTextSecondary
 @Composable
 fun AuthScreen(
     onAuthSuccess: () -> Unit,
+    onContinueLocally: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
+    val signInConfigured = remember(context) { isGoogleSignInConfigured(context) }
 
-    var isCheckingAuto by remember { mutableStateOf(true) }
+    var isCheckingAuto by remember { mutableStateOf(signInConfigured) }
     var isSigningIn by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(Unit) {
+    BackHandler(onBack = onContinueLocally)
+
+    LaunchedEffect(signInConfigured) {
+        if (!signInConfigured) {
+            isCheckingAuto = false
+            return@LaunchedEffect
+        }
         attemptAutoSignIn(
             context = context,
             credentialManager = credentialManager,
@@ -244,6 +255,24 @@ fun AuthScreen(
                         }
                     }
 
+                    if (!signInConfigured) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = PrecisionAmber.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, PrecisionAmber.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 14.dp),
+                        ) {
+                            Text(
+                                text = "Firebase is not configured in this build (missing app/google-services.json). You can still use every CAD feature locally on-device.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = PrecisionAmber,
+                                modifier = Modifier.padding(12.dp),
+                            )
+                        }
+                    }
+
                     Button(
                         onClick = {
                             errorMessage = null
@@ -265,7 +294,7 @@ fun AuthScreen(
                                 },
                             )
                         },
-                        enabled = !isSigningIn && !isCheckingAuto,
+                        enabled = signInConfigured && !isSigningIn && !isCheckingAuto,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = ElectricCyan,
                             contentColor = Color(0xFF041318),
@@ -305,10 +334,31 @@ fun AuthScreen(
 
                     Spacer(modifier = Modifier.height(10.dp))
 
+                    OutlinedButton(
+                        onClick = onContinueLocally,
+                        enabled = !isSigningIn,
+                        border = BorderStroke(1.dp, StudioOutline),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("continue_locally_button"),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.action_continue_locally),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
                     Text(
-                        text = "Scenes are isolated privately per Google account",
+                        text = "Sign-in is optional — required only for cross-device Firestore cloud sync",
                         style = MaterialTheme.typography.labelSmall,
-                        color = PrecisionAmber.copy(alpha = 0.85f),
+                        color = StudioTextSecondary,
+                        textAlign = TextAlign.Center,
                     )
                 }
             }

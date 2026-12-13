@@ -36,7 +36,9 @@ import com.example.cad.Vec3
 import com.example.data.CadKind
 import com.example.data.CadObjectDescriptor
 import com.example.data.CadProjectRepository
+import com.example.data.CadProjectStore
 import com.example.data.LocalCadDraft
+import com.example.data.LocalCadProjectStore
 import com.example.data.LocalDraftStore
 import com.example.data.MatcapPreset
 import com.example.data.ShadingMode
@@ -110,6 +112,7 @@ enum class TransformAxis(val label: String) {
 enum class CloudSyncStatus(val label: String) {
     LOADING("Loading"),
     SYNCED("Synced"),
+    LOCAL_SAVED("Local Saved"),
     DIRTY("Pending"),
     SAVING("Saving"),
     ERROR("Sync Error"),
@@ -181,11 +184,13 @@ data class CadEditorUiState(
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CadEditorViewModel(
-    private val repository: CadProjectRepository,
+    private val repository: CadProjectStore,
     private val currentUserId: String,
     private val projectId: String,
     localDraftStore: LocalDraftStore? = null,
 ) : ViewModel() {
+
+    private val isCloudBacked: Boolean = currentUserId != LocalCadProjectStore.LOCAL_USER_ID
 
     private val _uiState = MutableStateFlow(CadEditorUiState())
     val uiState: StateFlow<CadEditorUiState> = _uiState.asStateFlow()
@@ -328,7 +333,11 @@ class CadEditorViewModel(
                             _uiState.update {
                                 it.copy(
                                     isLoading = false,
-                                    loadError = "Project could not be found in your cloud workspace.",
+                                    loadError = if (isCloudBacked) {
+                                        "Project could not be found in your cloud workspace."
+                                    } else {
+                                        "Local CAD scene could not be found."
+                                    },
                                     syncStatus = CloudSyncStatus.ERROR,
                                 )
                             }
@@ -393,7 +402,7 @@ class CadEditorViewModel(
                                     matcapPreset = project.parsedMatcapPreset(),
                                     gridSnap = project.gridSnap,
                                     camera = it.camera.copy(orthographic = project.orthographic),
-                                    syncStatus = CloudSyncStatus.SYNCED,
+                                    syncStatus = if (isCloudBacked) CloudSyncStatus.SYNCED else CloudSyncStatus.LOCAL_SAVED,
                                 )
                             }
                             persistLocalDraftAsync(unsynced = false)
@@ -461,8 +470,8 @@ class CadEditorViewModel(
                                 matcapPreset = project.parsedMatcapPreset(),
                                 gridSnap = project.gridSnap,
                                 camera = it.camera.copy(orthographic = project.orthographic),
-                                syncStatus = CloudSyncStatus.SYNCED,
-                                toastMessage = "Synced latest cloud changes",
+                                syncStatus = if (isCloudBacked) CloudSyncStatus.SYNCED else CloudSyncStatus.LOCAL_SAVED,
+                                toastMessage = if (isCloudBacked) "Synced latest cloud changes" else it.toastMessage,
                             )
                         }
                         persistLocalDraftAsync(unsynced = false)
@@ -674,8 +683,12 @@ class CadEditorViewModel(
                             activeDraftStore?.markSynced(currentUserId, projectId, savedRevision)
                             _uiState.update {
                                 it.copy(
-                                    syncStatus = CloudSyncStatus.SYNCED,
-                                    toastMessage = if (showToast) "Synced to cloud" else it.toastMessage,
+                                    syncStatus = if (isCloudBacked) CloudSyncStatus.SYNCED else CloudSyncStatus.LOCAL_SAVED,
+                                    toastMessage = when {
+                                        !showToast -> it.toastMessage
+                                        isCloudBacked -> "Synced to cloud"
+                                        else -> "Saved locally"
+                                    },
                                 )
                             }
                         } else {

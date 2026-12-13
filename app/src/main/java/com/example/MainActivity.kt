@@ -47,17 +47,13 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.auth.authStateFlow
 import com.example.data.CadProjectRepository
+import com.example.data.CadProjectStore
+import com.example.data.LocalCadProjectStore
 import com.example.data.LocalDraftStore
 import com.example.ui.AuthScreen
 import com.example.ui.CadViewportScreen
 import com.example.ui.StudioHubScreen
-import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.FormiaTheme
-import com.example.ui.theme.PrecisionAmber
-import com.example.ui.theme.StudioCarbon
-import com.example.ui.theme.StudioObsidian
-import com.example.ui.theme.StudioOutline
-import com.example.ui.theme.StudioTextSecondary
 import com.example.viewmodel.CadEditorViewModel
 import com.example.viewmodel.ProjectsViewModel
 import com.google.firebase.Firebase
@@ -65,6 +61,7 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.flow.flowOf
 
 internal fun ensureFirebaseInitialized(context: Context): Boolean {
     val appContext = context.applicationContext
@@ -76,15 +73,11 @@ internal fun ensureFirebaseInitialized(context: Context): Boolean {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val firebaseReady = ensureFirebaseInitialized(this)
+        ensureFirebaseInitialized(this)
         enableEdgeToEdge()
         setContent {
             FormiaTheme {
-                if (firebaseReady) {
-                    AppNavigation()
-                } else {
-                    FirebaseNotConfiguredScreen()
-                }
+                AppNavigation()
             }
         }
     }
@@ -98,90 +91,67 @@ fun AppNavigation(auth: FirebaseAuth? = null) {
             if (ensureFirebaseInitialized(context)) Firebase.auth else null
         }.getOrNull()
     }
-    if (resolvedAuth == null) {
-        FirebaseNotConfiguredScreen()
-        return
-    }
 
-    val currentUser by resolvedAuth.authStateFlow()
-        .collectAsStateWithLifecycle(initialValue = resolvedAuth.currentUser)
+    val currentUser by (resolvedAuth?.authStateFlow() ?: flowOf(null))
+        .collectAsStateWithLifecycle(initialValue = resolvedAuth?.currentUser)
     val user = currentUser
 
-    if (user == null) {
-        AuthScreen(onAuthSuccess = {})
+    var showOptionalAuthScreen by rememberSaveable { mutableStateOf(false) }
+
+    if (showOptionalAuthScreen && user == null) {
+        AuthScreen(
+            onAuthSuccess = { showOptionalAuthScreen = false },
+            onContinueLocally = { showOptionalAuthScreen = false },
+        )
+    } else if (user != null) {
+        val label = user.displayName?.takeIf { it.isNotBlank() }
+            ?: user.email?.substringBefore("@")
+            ?: "Designer"
+        key("cloud_${user.uid}") {
+            StudioWorkspaceFlow(
+                currentUserId = user.uid,
+                isCloudMode = true,
+                userLabel = label,
+                onSignInClick = {},
+            )
+        }
     } else {
-        key(user.uid) {
-            AuthenticatedStudioFlow(currentUserId = user.uid)
+        key("local_${LocalCadProjectStore.LOCAL_USER_ID}") {
+            StudioWorkspaceFlow(
+                currentUserId = LocalCadProjectStore.LOCAL_USER_ID,
+                isCloudMode = false,
+                userLabel = "Local Workspace · On-device",
+                onSignInClick = { showOptionalAuthScreen = true },
+            )
         }
     }
 }
 
 @Composable
-private fun FirebaseNotConfiguredScreen() {
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier
-            .fillMaxSize()
-            .background(StudioObsidian)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .padding(24.dp)
-            .testTag("firebase_not_configured_screen"),
-    ) {
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = StudioCarbon,
-            border = BorderStroke(1.dp, StudioOutline),
-            modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 520.dp),
-        ) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.padding(24.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.WarningAmber,
-                    contentDescription = "Firebase configuration missing",
-                    tint = PrecisionAmber,
-                    modifier = Modifier.size(36.dp),
-                )
-                Text(
-                    text = "Firebase Is Not Configured",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    text = "This debug build does not include a Firebase configuration. Google Sign-In and cloud Firestore storage require adding app/google-services.json for application ID com.aistudio.formiacad.kqxrmv and rebuilding the app.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = StudioTextSecondary,
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Developer setup: download google-services.json from Firebase Console, place it at app/google-services.json, and run ./gradlew :app:assembleDebug.",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = ElectricCyan,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun AuthenticatedStudioFlow(currentUserId: String) {
-    var activeProjectId by rememberSaveable(currentUserId) { mutableStateOf<String?>(null) }
+private fun StudioWorkspaceFlow(
+    currentUserId: String,
+    isCloudMode: Boolean,
+    userLabel: String,
+    onSignInClick: () -> Unit,
+) {
+    var activeProjectId by rememberSaveable(isCloudMode, currentUserId) { mutableStateOf<String?>(null) }
 
     val projectsViewModel: ProjectsViewModel = viewModel(
-        key = "projects_$currentUserId",
+        key = "projects_${isCloudMode}_$currentUserId",
         factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY])
-                val dbId = app.getString(R.string.firestore_database_id)
-                val db = FirebaseFirestore.getInstance(dbId)
+                val draftStore = LocalDraftStore(app.applicationContext)
+                val store: CadProjectStore = if (isCloudMode) {
+                    val dbId = app.getString(R.string.firestore_database_id)
+                    CadProjectRepository(FirebaseFirestore.getInstance(dbId))
+                } else {
+                    LocalCadProjectStore(draftStore)
+                }
                 ProjectsViewModel(
-                    repository = CadProjectRepository(db),
+                    repository = store,
                     currentUserId = currentUserId,
-                    localDraftStore = LocalDraftStore(app.applicationContext),
+                    localDraftStore = draftStore,
                 )
             }
         },
@@ -191,22 +161,30 @@ private fun AuthenticatedStudioFlow(currentUserId: String) {
     if (projectId == null) {
         StudioHubScreen(
             viewModel = projectsViewModel,
+            isCloudMode = isCloudMode,
+            userLabel = userLabel,
+            onSignInClick = onSignInClick,
             onOpenProject = { openedId -> activeProjectId = openedId },
         )
     } else {
-        key(projectId) {
+        key(isCloudMode, currentUserId, projectId) {
             val editorViewModel: CadEditorViewModel = viewModel(
-                key = "editor_${currentUserId}_$projectId",
+                key = "editor_${isCloudMode}_${currentUserId}_$projectId",
                 factory = viewModelFactory {
                     initializer {
                         val app = checkNotNull(this[APPLICATION_KEY])
-                        val dbId = app.getString(R.string.firestore_database_id)
-                        val db = FirebaseFirestore.getInstance(dbId)
+                        val draftStore = LocalDraftStore(app.applicationContext)
+                        val store: CadProjectStore = if (isCloudMode) {
+                            val dbId = app.getString(R.string.firestore_database_id)
+                            CadProjectRepository(FirebaseFirestore.getInstance(dbId))
+                        } else {
+                            LocalCadProjectStore(draftStore)
+                        }
                         CadEditorViewModel(
-                            repository = CadProjectRepository(db),
+                            repository = store,
                             currentUserId = currentUserId,
                             projectId = projectId,
-                            localDraftStore = LocalDraftStore(app.applicationContext),
+                            localDraftStore = draftStore,
                         )
                     }
                 },

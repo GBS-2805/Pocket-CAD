@@ -204,11 +204,12 @@ fun ViewportTopBar(
                     ) {
                         val syncColor = when (syncStatus) {
                             CloudSyncStatus.SYNCED -> AxisGreen
+                            CloudSyncStatus.LOCAL_SAVED -> ElectricCyan
                             CloudSyncStatus.ERROR -> AxisRed
                             else -> PrecisionAmber
                         }
                         Icon(
-                            imageVector = if (syncStatus == CloudSyncStatus.SYNCED) {
+                            imageVector = if (syncStatus == CloudSyncStatus.SYNCED || syncStatus == CloudSyncStatus.LOCAL_SAVED) {
                                 Icons.Rounded.CloudDone
                             } else {
                                 Icons.Rounded.CloudSync
