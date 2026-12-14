@@ -11,6 +11,7 @@ import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
+import java.util.UUID
 
 data class LocalCadDraft(
     val userId: String,
@@ -40,9 +41,6 @@ class LocalDraftStore(private val draftsDir: File) {
     fun saveDraft(draft: LocalCadDraft) {
         if (draft.userId.isBlank() || draft.projectId.isBlank()) return
         runCatching {
-            if (!draftsDir.exists()) draftsDir.mkdirs()
-            val target = draftFile(draft.userId, draft.projectId)
-            val tmp = File(draftsDir, "${safeFileName(draft.userId, draft.projectId)}.tmp")
             val serializedObjects = CadSceneCodec.serializeObjectsBinary(draft.objects)
             val baos = ByteArrayOutputStream(serializedObjects.size + 256)
             DataOutputStream(baos).use { out ->
@@ -61,10 +59,23 @@ class LocalDraftStore(private val draftsDir: File) {
                 out.writeInt(serializedObjects.size)
                 out.write(serializedObjects)
             }
-            tmp.writeBytes(baos.toByteArray())
-            if (!tmp.renameTo(target)) {
-                target.writeBytes(baos.toByteArray())
-                tmp.delete()
+            val bytes = baos.toByteArray()
+            synchronized(DRAFT_FILE_LOCK) {
+                if (!draftsDir.exists()) draftsDir.mkdirs()
+                val target = draftFile(draft.userId, draft.projectId)
+                // A unique temp name stops two store instances from sharing one temp file.
+                val tmp = File(
+                    draftsDir,
+                    "${safeFileName(draft.userId, draft.projectId)}.${UUID.randomUUID()}.tmp",
+                )
+                try {
+                    tmp.writeBytes(bytes)
+                    if (!tmp.renameTo(target)) {
+                        target.writeBytes(bytes)
+                    }
+                } finally {
+                    if (tmp.exists()) tmp.delete()
+                }
             }
             _updates.update { it + 1L }
         }.onFailure { err ->
@@ -92,63 +103,70 @@ class LocalDraftStore(private val draftsDir: File) {
 
     private fun loadDraftFromFile(target: File): LocalCadDraft? {
         if (!target.exists() || !target.isFile) return null
-        return runCatching {
-            val raw = target.readBytes()
-            DataInputStream(ByteArrayInputStream(raw)).use { input ->
-                val magic = input.readInt()
-                require(magic == MAGIC) { "Invalid draft header" }
-                val version = input.readInt()
-                require(version == VERSION) { "Unsupported draft version $version" }
-                val uid = input.readUTF()
-                val pid = input.readUTF()
-                val name = input.readUTF()
-                val shadingMode = ShadingMode.fromId(input.readUTF())
-                val matcapPreset = MatcapPreset.fromId(input.readUTF())
-                val gridSnap = input.readBoolean()
-                val orthographic = input.readBoolean()
-                val baseRev = input.readUTF()
-                val unsynced = input.readBoolean()
-                val savedAtMs = input.readLong()
-                val objBytesLen = input.readInt()
-                require(objBytesLen in 0..32_000_000) { "Corrupt draft payload size" }
-                val objBytes = ByteArray(objBytesLen)
-                input.readFully(objBytes)
-                val objects = CadSceneCodec.deserializeObjectsBinary(objBytes)
-                LocalCadDraft(
-                    userId = uid,
-                    projectId = pid,
-                    name = name,
-                    shadingMode = shadingMode,
-                    matcapPreset = matcapPreset,
-                    gridSnap = gridSnap,
-                    orthographic = orthographic,
-                    baseCloudRevision = baseRev,
-                    hasUnsyncedChanges = unsynced,
-                    savedAtMs = savedAtMs,
-                    objects = objects,
-                )
-            }
-        }.onFailure { err ->
-            runCatching { Log.w(TAG, "Failed loading local CAD draft ${target.name}", err) }
-        }.getOrNull()
+        return synchronized(DRAFT_FILE_LOCK) {
+            runCatching {
+                val raw = target.readBytes()
+                DataInputStream(ByteArrayInputStream(raw)).use { input ->
+                    val magic = input.readInt()
+                    require(magic == MAGIC) { "Invalid draft header" }
+                    val version = input.readInt()
+                    require(version == VERSION) { "Unsupported draft version $version" }
+                    val uid = input.readUTF()
+                    val pid = input.readUTF()
+                    val name = input.readUTF()
+                    val shadingMode = ShadingMode.fromId(input.readUTF())
+                    val matcapPreset = MatcapPreset.fromId(input.readUTF())
+                    val gridSnap = input.readBoolean()
+                    val orthographic = input.readBoolean()
+                    val baseRev = input.readUTF()
+                    val unsynced = input.readBoolean()
+                    val savedAtMs = input.readLong()
+                    val objBytesLen = input.readInt()
+                    require(objBytesLen in 0..32_000_000) { "Corrupt draft payload size" }
+                    val objBytes = ByteArray(objBytesLen)
+                    input.readFully(objBytes)
+                    val objects = CadSceneCodec.deserializeObjectsBinary(objBytes)
+                    LocalCadDraft(
+                        userId = uid,
+                        projectId = pid,
+                        name = name,
+                        shadingMode = shadingMode,
+                        matcapPreset = matcapPreset,
+                        gridSnap = gridSnap,
+                        orthographic = orthographic,
+                        baseCloudRevision = baseRev,
+                        hasUnsyncedChanges = unsynced,
+                        savedAtMs = savedAtMs,
+                        objects = objects,
+                    )
+                }
+            }.onFailure { err ->
+                runCatching { Log.w(TAG, "Failed loading local CAD draft ${target.name}", err) }
+            }.getOrNull()
+        }
     }
 
     fun markSynced(userId: String, projectId: String, syncedRevision: String) {
-        val current = loadDraft(userId, projectId) ?: return
-        saveDraft(
-            current.copy(
-                baseCloudRevision = syncedRevision,
-                hasUnsyncedChanges = false,
-                savedAtMs = System.currentTimeMillis(),
+        // Load and write under one lock so a concurrent save cannot be overwritten by stale data.
+        synchronized(DRAFT_FILE_LOCK) {
+            val current = loadDraft(userId, projectId) ?: return@synchronized
+            saveDraft(
+                current.copy(
+                    baseCloudRevision = syncedRevision,
+                    hasUnsyncedChanges = false,
+                    savedAtMs = System.currentTimeMillis(),
+                )
             )
-        )
+        }
     }
 
     fun deleteDraft(userId: String, projectId: String) {
         if (userId.isBlank() || projectId.isBlank()) return
-        runCatching {
-            if (draftFile(userId, projectId).delete()) {
-                _updates.update { it + 1L }
+        synchronized(DRAFT_FILE_LOCK) {
+            runCatching {
+                if (draftFile(userId, projectId).delete()) {
+                    _updates.update { it + 1L }
+                }
             }
         }
     }
@@ -166,5 +184,11 @@ class LocalDraftStore(private val draftsDir: File) {
         const val TAG = "LocalDraftStore"
         const val MAGIC = 0x464D4431 // "FMD1"
         const val VERSION = 1
+
+        /**
+         * One lock for every store instance. Two stores can point at the same drafts folder.
+         * It covers each file write and each read-modify-write call such as [markSynced].
+         */
+        val DRAFT_FILE_LOCK = Any()
     }
 }

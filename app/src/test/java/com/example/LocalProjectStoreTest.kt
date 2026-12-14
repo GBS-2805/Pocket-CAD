@@ -2,6 +2,7 @@ package com.example
 
 import com.example.data.CadKind
 import com.example.data.CadObjectDescriptor
+import com.example.data.LocalCadDraft
 import com.example.data.LocalCadProjectStore
 import com.example.data.LocalDraftStore
 import com.example.data.MatcapPreset
@@ -15,6 +16,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class LocalProjectStoreTest {
 
@@ -89,5 +93,85 @@ class LocalProjectStoreTest {
         } finally {
             tempDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun localDraftStore_overlappingSavesFromTwoStoresKeepOneCompleteDraft() {
+        val tempDir = Files.createTempDirectory("formia_draft_race_test").toFile()
+        val firstStore = LocalDraftStore(tempDir)
+        val secondStore = LocalDraftStore(tempDir)
+        val executor = Executors.newFixedThreadPool(2)
+        try {
+            repeat(50) { round ->
+                val start = CountDownLatch(1)
+                val futures = listOf(
+                    executor.submit {
+                        start.await()
+                        firstStore.saveDraft(raceDraft(round, writer = 0))
+                    },
+                    executor.submit {
+                        start.await()
+                        secondStore.saveDraft(raceDraft(round, writer = 1))
+                    },
+                )
+                start.countDown()
+                futures.forEach { it.get(10, TimeUnit.SECONDS) }
+
+                val loaded = firstStore.loadDraft(RACE_USER, RACE_PROJECT)
+                assertNotNull("Round $round left an unreadable draft", loaded)
+                assertEquals("Round $round changed the object list", 1, loaded!!.objects.size)
+                val expectedVertexCount = when (loaded.name) {
+                    "writer_a" -> 20_000
+                    "writer_b" -> 40_000
+                    else -> throw AssertionError("Round $round loaded unexpected draft ${loaded.name}")
+                }
+                val object0 = loaded.objects.single()
+                assertEquals(
+                    "Round $round mixed bytes from both writers",
+                    expectedVertexCount * 3,
+                    object0.bakedVertices.size,
+                )
+                assertEquals(object0.bakedVertices.last(), ((expectedVertexCount * 3 - 1) % 113) * 0.25f, 1e-6f)
+                assertTrue(
+                    "Round $round left a temp file behind",
+                    tempDir.listFiles().orEmpty().none { it.name.endsWith(".tmp") },
+                )
+            }
+        } finally {
+            executor.shutdownNow()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    private fun raceDraft(round: Int, writer: Int): LocalCadDraft {
+        val name = if (writer == 0) "writer_a" else "writer_b"
+        val vertexCount = if (writer == 0) 20_000 else 40_000
+        val vertices = List(vertexCount * 3) { idx -> (idx % 113) * 0.25f }
+        return LocalCadDraft(
+            userId = RACE_USER,
+            projectId = RACE_PROJECT,
+            name = name,
+            shadingMode = ShadingMode.MATCAP,
+            matcapPreset = MatcapPreset.TITANIUM,
+            gridSnap = true,
+            orthographic = false,
+            baseCloudRevision = "rev_$name",
+            hasUnsyncedChanges = writer == 0,
+            savedAtMs = round.toLong() * 2 + writer,
+            objects = listOf(
+                CadObjectDescriptor(
+                    objId = "race_box",
+                    name = "Race Box $name",
+                    kind = CadKind.BOX,
+                    width = if (writer == 0) 2f else 4f,
+                    bakedVertices = vertices,
+                ),
+            ),
+        )
+    }
+
+    private companion object {
+        const val RACE_USER = "race_user"
+        const val RACE_PROJECT = "race_project"
     }
 }
