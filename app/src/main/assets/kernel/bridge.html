@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Formia Manifold 3.5.5 Bridge</title>
+</head>
+<body>
+<script type="module">
+  import { ensureManifoldKernel, executeKernelRequest } from './kernel_rpc.js';
+
+  function postResult(payload) {
+    if (window.FormiaKernelBridge && window.FormiaKernelBridge.onResult) {
+      window.FormiaKernelBridge.onResult(JSON.stringify(payload));
+    }
+  }
+
+  window.formiaKernelCall = function (requestJson) {
+    let parsed = null;
+    try {
+      parsed = typeof requestJson === 'string' ? JSON.parse(requestJson) : requestJson;
+    } catch (parseErr) {
+      postResult({
+        id: '',
+        ok: false,
+        error: 'Invalid JSON request: ' + String(parseErr),
+      });
+      return;
+    }
+    executeKernelRequest(parsed).then(postResult).catch((err) => {
+      postResult({
+        id: parsed && parsed.id !== undefined ? String(parsed.id) : '',
+        ok: false,
+        error: String(err && err.message ? err.message : err),
+      });
+    });
+  };
+
+  ensureManifoldKernel()
+    .then(() => {
+      if (window.FormiaKernelBridge && window.FormiaKernelBridge.onReady) {
+        window.FormiaKernelBridge.onReady();
+      }
+    })
+    .catch((err) => {
+      if (window.FormiaKernelBridge && window.FormiaKernelBridge.onInitError) {
+        window.FormiaKernelBridge.onInitError(
+          String(err && err.message ? err.message : err),
+        );
+      }
+    });
+</script>
+</body>
+</html>

@@ -10,11 +10,15 @@ import com.example.cad.CadGizmoMath
 import com.example.cad.CadKernelMath
 import com.example.cad.CadMeasurement
 import com.example.cad.CadMesh
+import com.example.cad.CadUnits
 import com.example.cad.CameraPreset
 import com.example.cad.CsgSolver
 import com.example.cad.ExportFormat
 import com.example.cad.GeometryKernel
 import com.example.cad.GizmoHandle
+import com.example.cad.HybridManifoldGeometryKernel
+import com.example.cad.IndustrialModifiers
+import com.example.cad.InterchangeExporters
 import com.example.cad.KernelMeshDiagnostics
 import com.example.cad.KotlinDeterministicKernel
 import com.example.cad.MeasurePick
@@ -22,26 +26,37 @@ import com.example.cad.MeasureReadout
 import com.example.cad.MeasureTargetMode
 import com.example.cad.MeshBuilder
 import com.example.cad.MeshExporter
+import com.example.cad.ParametricFeatureEvaluator
 import com.example.cad.PolyBool2D
 import com.example.cad.SceneHierarchy
 import com.example.cad.SectionAxis
 import com.example.cad.SectionCutResult
 import com.example.cad.SectionCutter
+import com.example.cad.SketchConstraintSolver
 import com.example.cad.SketchCurveEngine
 import com.example.cad.SnapIndicator
 import com.example.cad.SnapKind
 import com.example.cad.SurfacingBuilders
 import com.example.cad.Vec2
 import com.example.cad.Vec3
+import com.example.cad.WebViewManifoldKernel
 import com.example.data.CadKind
 import com.example.data.CadObjectDescriptor
+import com.example.data.CadProject
 import com.example.data.CadProjectRepository
 import com.example.data.CadProjectStore
+import com.example.data.CloudSyncConflict
+import com.example.data.FeatureOpKind
 import com.example.data.LocalCadDraft
 import com.example.data.LocalCadProjectStore
 import com.example.data.LocalDraftStore
 import com.example.data.MatcapPreset
+import com.example.data.OnboardingPreferences
+import com.example.data.ParametricFeatureSpec
 import com.example.data.ShadingMode
+import com.example.data.SharedPrefsOnboardingPreferences
+import com.example.data.SketchConstraint
+import com.example.data.SketchConstraintKind
 import com.example.data.SketchPlane
 import com.example.data.SketchPlaneFrame
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -160,6 +175,9 @@ data class CadEditorUiState(
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
     val syncStatus: CloudSyncStatus = CloudSyncStatus.LOADING,
+    val cloudConflict: CloudSyncConflict? = null,
+    val stylusActive: Boolean = false,
+    val stylusPressure: Float = 1.0f,
     val toastMessage: String? = null,
 ) {
     val primarySelected: CadObjectDescriptor?
@@ -188,6 +206,7 @@ class CadEditorViewModel(
     private val currentUserId: String,
     private val projectId: String,
     localDraftStore: LocalDraftStore? = null,
+    onboardingPreferences: OnboardingPreferences? = null,
 ) : ViewModel() {
 
     private val isCloudBacked: Boolean = currentUserId != LocalCadProjectStore.LOCAL_USER_ID
@@ -196,6 +215,8 @@ class CadEditorViewModel(
     val uiState: StateFlow<CadEditorUiState> = _uiState.asStateFlow()
 
     private var activeDraftStore: LocalDraftStore? = localDraftStore
+    private var activeOnboardingPrefs: OnboardingPreferences? = onboardingPreferences
+    private var onboardingAutoCheckDone = false
     private val undoStack = ArrayDeque<List<CadObjectDescriptor>>()
     private val redoStack = ArrayDeque<List<CadObjectDescriptor>>()
     private var autoSaveJob: Job? = null
@@ -217,20 +238,50 @@ class CadEditorViewModel(
     private var bevelDragStartObj: CadObjectDescriptor? = null
     private var lastTapPos: Offset? = null
     private var lastTapTimeMs: Long = 0L
-    private val geometryKernel: GeometryKernel = KotlinDeterministicKernel
+    private var manifoldKernel: HybridManifoldGeometryKernel? = null
+    private var geometryKernel: GeometryKernel = KotlinDeterministicKernel
 
     init {
         startLiveCloudSync()
     }
 
     fun attachContextForKernel(context: android.content.Context) {
+        val appContext = context.applicationContext
         if (activeDraftStore == null) {
-            activeDraftStore = LocalDraftStore(context.applicationContext)
+            activeDraftStore = LocalDraftStore(appContext)
         }
+        if (activeOnboardingPrefs == null) {
+            activeOnboardingPrefs = SharedPrefsOnboardingPreferences(appContext)
+        }
+        if (manifoldKernel == null) {
+            val kernel = WebViewManifoldKernel.create(appContext)
+            kernel.prewarm()
+            manifoldKernel = kernel
+            geometryKernel = kernel
+        }
+        maybeAutoShowOnboarding()
     }
 
     fun showOnboardingCoach(show: Boolean) {
+        if (!show) {
+            activeOnboardingPrefs?.markOnboardingSeen()
+        }
         _uiState.update { it.copy(showOnboarding = show) }
+    }
+
+    fun dismissOnboardingCoach() {
+        activeOnboardingPrefs?.markOnboardingSeen()
+        _uiState.update { it.copy(showOnboarding = false) }
+    }
+
+    private fun maybeAutoShowOnboarding() {
+        if (!initialized || onboardingAutoCheckDone) return
+        val prefs = activeOnboardingPrefs ?: return
+        onboardingAutoCheckDone = true
+        if (!prefs.hasSeenOnboarding()) {
+            prefs.markOnboardingSeen()
+            _uiState.update { it.copy(showOnboarding = true) }
+        }
     }
 
     private fun computeSectionIfActive(
@@ -309,6 +360,7 @@ class CadEditorViewModel(
                                     toastMessage = "Loaded offline local draft — tap Sync Error to retry",
                                 )
                             }
+                            maybeAutoShowOnboarding()
                             return@catch
                         }
                         _uiState.update {
@@ -380,6 +432,7 @@ class CadEditorViewModel(
                                 )
                             }
                             scheduleAutoSave(delayMs = 250L)
+                            maybeAutoShowOnboarding()
                             return@collect
                         }
 
@@ -406,6 +459,7 @@ class CadEditorViewModel(
                                 )
                             }
                             persistLocalDraftAsync(unsynced = false)
+                            maybeAutoShowOnboarding()
                         }.onFailure { err ->
                             _uiState.update {
                                 it.copy(
@@ -434,9 +488,7 @@ class CadEditorViewModel(
                     if (isDirty || isSaving || saveMutex.isLocked) {
                         if (remoteRev.isNotBlank() && remoteRev != lastNotifiedRemoteRevision) {
                             lastNotifiedRemoteRevision = remoteRev
-                            _uiState.update {
-                                it.copy(toastMessage = "Cloud change detected — Save to overwrite or reload")
-                            }
+                            launchCloudConflictInspection(project, remoteRev)
                         }
                         return@collect
                     }
@@ -539,7 +591,9 @@ class CadEditorViewModel(
             a.surfacingData == b.surfacingData &&
             a.holeLoops == b.holeLoops &&
             a.bakedVertices == b.bakedVertices &&
-            a.bakedIndices == b.bakedIndices
+            a.bakedIndices == b.bakedIndices &&
+            a.sketchConstraints == b.sketchConstraints &&
+            a.parametricSpec == b.parametricSpec
 
     private fun pushUndoSnapshot(previousObjects: List<CadObjectDescriptor>) {
         if (undoStack.size >= 60) {
@@ -2056,6 +2110,14 @@ class CadEditorViewModel(
                 return@launch
             }
 
+            val parametricResult = resultObj.copy(
+                parametricSpec = ParametricFeatureSpec(
+                    featureId = "feat_${System.currentTimeMillis()}",
+                    opKind = FeatureOpKind.BOOLEAN,
+                    operationName = op.name,
+                    sourceOperands = involved,
+                )
+            )
             val consumedIds = involved.map { it.objId }.toSet()
             val remaining = state.objects.filter { it.objId !in consumedIds }
             _uiState.update {
@@ -2066,8 +2128,8 @@ class CadEditorViewModel(
                 )
             }
             commitObjectsChange(
-                newObjects = remaining + resultObj,
-                newSelectedIds = listOf(resultObj.objId),
+                newObjects = remaining + parametricResult,
+                newSelectedIds = listOf(parametricResult.objId),
                 toast = "Applied ${op.label} to ${involved.size} solids",
             )
         }
@@ -2150,7 +2212,12 @@ class CadEditorViewModel(
         val isFillet = tool == CadTool.FILLET
         val startVal = if (isFillet) startObj.filletRadius else startObj.chamferAmount
         val maxVal = maxBevelFor(startObj)
-        val raw = (startVal + totalDeltaPx / 260f).coerceIn(0f, maxVal)
+        val pressureGain = if (state.stylusActive) {
+            (0.45f + 0.65f * state.stylusPressure.coerceIn(0.15f, 1.0f))
+        } else {
+            1.0f
+        }
+        val raw = (startVal + (totalDeltaPx * pressureGain) / 260f).coerceIn(0f, maxVal)
         val snapped = if (state.gridSnap) {
             (round(raw * 20f) / 20f).coerceIn(0f, maxVal) // 0.5 mm increments
         } else {
@@ -2781,6 +2848,602 @@ class CadEditorViewModel(
         )
     }
 
+    fun updateStylusState(active: Boolean, pressure: Float) {
+        val clamped = pressure.coerceIn(0.1f, 1.0f)
+        val cur = _uiState.value
+        if (cur.stylusActive != active || abs(cur.stylusPressure - clamped) > 0.04f) {
+            _uiState.update { it.copy(stylusActive = active, stylusPressure = clamped) }
+        }
+    }
+
+    private fun launchCloudConflictInspection(project: CadProject, remoteRev: String) {
+        viewModelScope.launch {
+            val remoteObjs = repository.loadProjectObjects(currentUserId, project).getOrNull()
+                ?: return@launch
+            val curObjs = _uiState.value.objects
+            val localById = curObjs.associateBy { it.objId }
+            val remoteById = remoteObjs.associateBy { it.objId }
+
+            val addedInCloud = remoteObjs.filter { it.objId !in localById }
+            val removedInCloud = curObjs.filter { it.objId !in remoteById }
+            val modifiedInBoth = remoteObjs.filter { r ->
+                val l = localById[r.objId]
+                l != null && l != r
+            }
+            val conflict = CloudSyncConflict(
+                remoteRevision = remoteRev,
+                remoteProject = project,
+                remoteObjects = remoteObjs,
+                addedInCloud = addedInCloud,
+                modifiedInBoth = modifiedInBoth,
+                removedInCloud = removedInCloud,
+            )
+            _uiState.update {
+                it.copy(
+                    cloudConflict = conflict,
+                    toastMessage = "Remote cloud revision detected — resolve conflict",
+                )
+            }
+        }
+    }
+
+    fun resolveConflictKeepLocal() {
+        val conflict = _uiState.value.cloudConflict ?: return
+        lastNotifiedRemoteRevision = conflict.remoteRevision
+        _uiState.update { it.copy(cloudConflict = null) }
+        saveNow(showToast = true)
+    }
+
+    fun resolveConflictLoadCloud() {
+        val conflict = _uiState.value.cloudConflict ?: return
+        val latest = _uiState.value
+        pushUndoSnapshot(latest.objects)
+        autoSaveJob?.cancel()
+        pendingResave = false
+        isDirty = false
+        val newMeshes = rebuildChangedMeshes(latest.objects, latest.meshes, conflict.remoteObjects)
+        val diagnostics = CadKernelMath.inspectScene(conflict.remoteObjects, newMeshes)
+        val project = conflict.remoteProject
+        lastSyncedRevision = conflict.remoteRevision
+        lastNotifiedRemoteRevision = conflict.remoteRevision
+        lastCloudChunkCount = project.chunkCount
+        val validIds = conflict.remoteObjects.mapTo(HashSet(conflict.remoteObjects.size)) { it.objId }
+        _uiState.update {
+            it.copy(
+                projectName = project.name,
+                objects = conflict.remoteObjects,
+                meshes = newMeshes,
+                sceneDiagnostics = diagnostics,
+                sectionResult = computeSectionIfActive(
+                    conflict.remoteObjects,
+                    newMeshes,
+                    it.sectionEnabled,
+                    it.sectionAxis,
+                    it.sectionOffsetUnits,
+                ),
+                selectedIds = it.selectedIds.filter { id -> id in validIds },
+                shadingMode = project.parsedShadingMode(),
+                matcapPreset = project.parsedMatcapPreset(),
+                gridSnap = project.gridSnap,
+                camera = it.camera.copy(orthographic = project.orthographic),
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                syncStatus = if (isCloudBacked) CloudSyncStatus.SYNCED else CloudSyncStatus.LOCAL_SAVED,
+                cloudConflict = null,
+                toastMessage = "Loaded cloud revision (Undo available)",
+            )
+        }
+        persistLocalDraftAsync(unsynced = false)
+    }
+
+    fun resolveConflictMergeBoth() {
+        val state = _uiState.value
+        val conflict = state.cloudConflict ?: return
+        val merged = state.objects.toMutableList()
+        val existingIds = merged.mapTo(HashSet(merged.size + conflict.remoteObjects.size)) { it.objId }
+
+        for (added in conflict.addedInCloud) {
+            if (merged.size >= CadProjectRepository.MAX_SCENE_OBJECTS) break
+            val nextId = if (added.objId in existingIds) {
+                "${added.objId}_cloud_${System.currentTimeMillis()}"
+            } else {
+                added.objId
+            }
+            existingIds.add(nextId)
+            merged.add(added.copy(objId = nextId))
+        }
+        for (mod in conflict.modifiedInBoth) {
+            if (merged.size >= CadProjectRepository.MAX_SCENE_OBJECTS) break
+            val nextId = "${mod.objId}_cloud_${System.currentTimeMillis()}"
+            existingIds.add(nextId)
+            merged.add(
+                mod.copy(
+                    objId = nextId,
+                    name = "${mod.name.take(54)} (Cloud)",
+                    posX = mod.posX + 0.6f,
+                )
+            )
+        }
+
+        lastNotifiedRemoteRevision = conflict.remoteRevision
+        _uiState.update { it.copy(cloudConflict = null) }
+        commitObjectsChange(
+            newObjects = merged,
+            newSelectedIds = state.selectedIds,
+            toast = "Merged local & cloud objects",
+        )
+        saveNow(showToast = true)
+    }
+
+    fun addSketchConstraint(
+        kind: SketchConstraintKind,
+        edgeA: Int = 0,
+        edgeB: Int = -1,
+        targetMm: Float = 0f,
+    ) {
+        val state = _uiState.value
+        val target = state.primarySelected ?: return
+        if (!target.kind.isSketchKind || target.kind == CadKind.SKETCH_TEXT) {
+            _uiState.update { it.copy(toastMessage = "Select a 2D sketch to apply geometric constraints") }
+            return
+        }
+        val byId = state.objects.associateBy { it.objId }
+        if (SceneHierarchy.isEffectivelyLocked(target, byId)) {
+            _uiState.update { it.copy(toastMessage = "\"${target.name}\" is locked") }
+            return
+        }
+
+        val resolvedMm = if (targetMm > 0.1f) {
+            targetMm
+        } else {
+            val dims = SketchConstraintSolver.extractSegmentDimensions(target, state.meshes[target.objId])
+            when (kind) {
+                SketchConstraintKind.FIXED_RADIUS -> CadUnits.toMm(target.radius).coerceAtLeast(1f)
+                SketchConstraintKind.FIXED_LENGTH ->
+                    dims.firstOrNull { it.edgeIndex == edgeA }?.lengthMm
+                        ?: dims.firstOrNull()?.lengthMm
+                        ?: 20f
+                else -> 0f
+            }
+        }
+
+        val constraint = SketchConstraint(
+            id = "sc_${System.currentTimeMillis()}",
+            kind = kind,
+            edgeA = edgeA,
+            edgeB = edgeB,
+            targetMm = resolvedMm,
+        )
+        val filtered = target.sketchConstraints.filterNot {
+            it.kind == kind && it.edgeA == edgeA && it.edgeB == edgeB
+        }
+        val withConstraint = target.copy(sketchConstraints = filtered + constraint)
+        val solved = SketchConstraintSolver.solve(withConstraint)
+        val next = state.objects.map { if (it.objId == target.objId) solved else it }
+        commitObjectsChange(
+            newObjects = next,
+            newSelectedIds = state.selectedIds,
+            toast = "Applied ${kind.label} constraint (${kind.shortBadge})",
+        )
+    }
+
+    fun removeSketchConstraint(constraintId: String) {
+        val state = _uiState.value
+        val target = state.primarySelected ?: return
+        val nextConstraints = target.sketchConstraints.filterNot { it.id == constraintId }
+        val updated = target.copy(sketchConstraints = nextConstraints)
+        val next = state.objects.map { if (it.objId == target.objId) updated else it }
+        commitObjectsChange(
+            newObjects = next,
+            newSelectedIds = state.selectedIds,
+            toast = "Removed constraint",
+        )
+    }
+
+    fun clearSketchConstraints() {
+        val state = _uiState.value
+        val target = state.primarySelected ?: return
+        if (target.sketchConstraints.isEmpty()) return
+        val next = state.objects.map {
+            if (it.objId == target.objId) it.copy(sketchConstraints = emptyList()) else it
+        }
+        commitObjectsChange(
+            newObjects = next,
+            newSelectedIds = state.selectedIds,
+            toast = "Cleared sketch constraints",
+        )
+    }
+
+    fun applyMirrorModifier(axis: String = "YZ", planeOffsetMm: Float = 0f, keepOriginal: Boolean = true) {
+        val state = _uiState.value
+        val target = state.primarySelected ?: return
+        val mesh = state.meshes[target.objId]?.takeIf { it.triangles.isNotEmpty() } ?: return
+        if (state.isBooleanRunning) return
+        val byId = state.objects.associateBy { it.objId }
+        if (SceneHierarchy.isEffectivelyLocked(target, byId)) {
+            _uiState.update { it.copy(toastMessage = "\"${target.name}\" is locked") }
+            return
+        }
+
+        _uiState.update { it.copy(isBooleanRunning = true) }
+        viewModelScope.launch {
+            val out = withContext(Dispatchers.Default) {
+                IndustrialModifiers.mirror(
+                    mesh = mesh,
+                    axis = axis,
+                    planeOffsetUnits = CadUnits.fromMm(planeOffsetMm),
+                    keepOriginal = keepOriginal,
+                    resultId = "mirror_${System.currentTimeMillis()}",
+                    resultName = "${target.name.take(52)} Mirror",
+                    colorHex = target.colorHex,
+                )?.copy(
+                    parentId = target.parentId,
+                    parametricSpec = ParametricFeatureSpec(
+                        featureId = "feat_${System.currentTimeMillis()}",
+                        opKind = FeatureOpKind.MIRROR,
+                        axis = axis,
+                        paramA = planeOffsetMm,
+                        paramB = if (keepOriginal) 1f else 0f,
+                        sourceOperands = listOf(target),
+                    ),
+                )
+            }
+            _uiState.update { it.copy(isBooleanRunning = false) }
+            if (out == null) {
+                showMessage("Mirror failed on selected solid")
+                return@launch
+            }
+            commitObjectsChange(
+                newObjects = state.objects.map { if (it.objId == target.objId) out else it },
+                newSelectedIds = listOf(out.objId),
+                toast = "Mirrored ${target.name} across $axis",
+            )
+        }
+    }
+
+    fun applyLinearPatternModifier(axis: String = "X", count: Int = 3, spacingMm: Float = 25f) {
+        val state = _uiState.value
+        val target = state.primarySelected ?: return
+        val mesh = state.meshes[target.objId]?.takeIf { it.triangles.isNotEmpty() } ?: return
+        if (state.isBooleanRunning) return
+        val byId = state.objects.associateBy { it.objId }
+        if (SceneHierarchy.isEffectivelyLocked(target, byId)) {
+            _uiState.update { it.copy(toastMessage = "\"${target.name}\" is locked") }
+            return
+        }
+
+        val safeCount = count.coerceIn(2, 16)
+        val safeSpacingMm = spacingMm.coerceIn(1f, 300f)
+        _uiState.update { it.copy(isBooleanRunning = true) }
+        viewModelScope.launch {
+            val out = withContext(Dispatchers.Default) {
+                IndustrialModifiers.linearPattern(
+                    mesh = mesh,
+                    axis = axis,
+                    count = safeCount,
+                    spacingUnits = CadUnits.fromMm(safeSpacingMm),
+                    resultId = "lpat_${System.currentTimeMillis()}",
+                    resultName = "${target.name.take(46)} Array x$safeCount",
+                    colorHex = target.colorHex,
+                )?.copy(
+                    parentId = target.parentId,
+                    parametricSpec = ParametricFeatureSpec(
+                        featureId = "feat_${System.currentTimeMillis()}",
+                        opKind = FeatureOpKind.PATTERN_LINEAR,
+                        axis = axis,
+                        count = safeCount,
+                        paramA = safeSpacingMm,
+                        sourceOperands = listOf(target),
+                    ),
+                )
+            }
+            _uiState.update { it.copy(isBooleanRunning = false) }
+            if (out == null) {
+                showMessage("Linear array failed")
+                return@launch
+            }
+            commitObjectsChange(
+                newObjects = state.objects.map { if (it.objId == target.objId) out else it },
+                newSelectedIds = listOf(out.objId),
+                toast = "Linear array: $safeCount × $axis (${safeSpacingMm.toInt()} mm)",
+            )
+        }
+    }
+
+    fun applyCircularPatternModifier(axis: String = "Y", count: Int = 6, totalAngleDeg: Float = 360f) {
+        val state = _uiState.value
+        val target = state.primarySelected ?: return
+        val mesh = state.meshes[target.objId]?.takeIf { it.triangles.isNotEmpty() } ?: return
+        if (state.isBooleanRunning) return
+        val byId = state.objects.associateBy { it.objId }
+        if (SceneHierarchy.isEffectivelyLocked(target, byId)) {
+            _uiState.update { it.copy(toastMessage = "\"${target.name}\" is locked") }
+            return
+        }
+
+        val safeCount = count.coerceIn(2, 20)
+        val safeAngle = totalAngleDeg.coerceIn(15f, 360f)
+        _uiState.update { it.copy(isBooleanRunning = true) }
+        viewModelScope.launch {
+            val out = withContext(Dispatchers.Default) {
+                IndustrialModifiers.circularPattern(
+                    mesh = mesh,
+                    axis = axis,
+                    count = safeCount,
+                    totalAngleDeg = safeAngle,
+                    resultId = "cpat_${System.currentTimeMillis()}",
+                    resultName = "${target.name.take(44)} Radial x$safeCount",
+                    colorHex = target.colorHex,
+                )?.copy(
+                    parentId = target.parentId,
+                    parametricSpec = ParametricFeatureSpec(
+                        featureId = "feat_${System.currentTimeMillis()}",
+                        opKind = FeatureOpKind.PATTERN_CIRCULAR,
+                        axis = axis,
+                        count = safeCount,
+                        paramA = safeAngle,
+                        sourceOperands = listOf(target),
+                    ),
+                )
+            }
+            _uiState.update { it.copy(isBooleanRunning = false) }
+            if (out == null) {
+                showMessage("Circular array failed")
+                return@launch
+            }
+            commitObjectsChange(
+                newObjects = state.objects.map { if (it.objId == target.objId) out else it },
+                newSelectedIds = listOf(out.objId),
+                toast = "Circular array: $safeCount around $axis (${safeAngle.toInt()}°)",
+            )
+        }
+    }
+
+    fun applyHollowShellModifier(wallThicknessMm: Float = 2.0f) {
+        val state = _uiState.value
+        val target = state.primarySelected ?: return
+        val mesh = state.meshes[target.objId]?.takeIf { it.triangles.isNotEmpty() } ?: return
+        if (state.isBooleanRunning) return
+        val byId = state.objects.associateBy { it.objId }
+        if (SceneHierarchy.isEffectivelyLocked(target, byId)) {
+            _uiState.update { it.copy(toastMessage = "\"${target.name}\" is locked") }
+            return
+        }
+
+        val safeWallMm = wallThicknessMm.coerceIn(0.5f, 40f)
+        _uiState.update { it.copy(isBooleanRunning = true) }
+        viewModelScope.launch {
+            val out = withContext(Dispatchers.Default) {
+                geometryKernel.hollowShellOperation(
+                    mesh = mesh,
+                    wallThicknessUnits = CadUnits.fromMm(safeWallMm),
+                    resultId = "shell_${System.currentTimeMillis()}",
+                    resultName = "${target.name.take(52)} Shell",
+                    colorHex = target.colorHex,
+                )?.copy(
+                    parentId = target.parentId,
+                    parametricSpec = ParametricFeatureSpec(
+                        featureId = "feat_${System.currentTimeMillis()}",
+                        opKind = FeatureOpKind.SHELL,
+                        paramA = safeWallMm,
+                        sourceOperands = listOf(target),
+                    ),
+                )
+            }
+            _uiState.update { it.copy(isBooleanRunning = false) }
+            if (out == null) {
+                showMessage("Hollow shell failed — thickness may exceed solid")
+                return@launch
+            }
+            commitObjectsChange(
+                newObjects = state.objects.map { if (it.objId == target.objId) out else it },
+                newSelectedIds = listOf(out.objId),
+                toast = String.format(Locale.US, "Shelled %s (%.1f mm wall)", target.name, safeWallMm),
+            )
+        }
+    }
+
+    fun applyPlanarSplitModifier(axis: String = "Y", offsetMm: Float = 0f) {
+        val state = _uiState.value
+        val target = state.primarySelected ?: return
+        val mesh = state.meshes[target.objId]?.takeIf { it.triangles.isNotEmpty() } ?: return
+        if (state.isBooleanRunning) return
+        val byId = state.objects.associateBy { it.objId }
+        if (SceneHierarchy.isEffectivelyLocked(target, byId)) {
+            _uiState.update { it.copy(toastMessage = "\"${target.name}\" is locked") }
+            return
+        }
+
+        val normal = when (axis.uppercase()) {
+            "X" -> Vec3.UNIT_X
+            "Z" -> Vec3.UNIT_Z
+            else -> Vec3.UNIT_Y
+        }
+        val offsetUnits = CadUnits.fromMm(offsetMm)
+        _uiState.update { it.copy(isBooleanRunning = true) }
+        viewModelScope.launch {
+            val halves = withContext(Dispatchers.Default) {
+                val ts = System.currentTimeMillis()
+                geometryKernel.planarSplitOperation(
+                    mesh = mesh,
+                    normal = normal,
+                    offsetUnits = offsetUnits,
+                    resultIdPos = "split_p_$ts",
+                    resultIdNeg = "split_n_$ts",
+                    baseName = target.name.take(54),
+                    colorHex = target.colorHex,
+                )
+            }
+            _uiState.update { it.copy(isBooleanRunning = false) }
+            if (halves == null) {
+                showMessage("Split plane did not intersect \"${target.name}\"")
+                return@launch
+            }
+            val (posHalf, negHalf) = halves
+            val ts = System.currentTimeMillis()
+            val posSpec = ParametricFeatureSpec(
+                featureId = "feat_p_$ts",
+                opKind = FeatureOpKind.PLANAR_SPLIT,
+                operationName = "POS",
+                axis = axis,
+                paramA = offsetMm,
+                sourceOperands = listOf(target),
+            )
+            val negSpec = posSpec.copy(featureId = "feat_n_$ts", operationName = "NEG")
+            val posFinal = posHalf.copy(parentId = target.parentId, parametricSpec = posSpec)
+            val negFinal = negHalf.copy(parentId = target.parentId, parametricSpec = negSpec)
+            val nextList = state.objects.flatMap { obj ->
+                if (obj.objId == target.objId) listOf(posFinal, negFinal) else listOf(obj)
+            }
+            commitObjectsChange(
+                newObjects = nextList,
+                newSelectedIds = listOf(posFinal.objId, negFinal.objId),
+                toast = "Split ${target.name} into 2 closed solids",
+            )
+        }
+    }
+
+    fun applySmoothRefineModifier(subdivisions: Int = 1, creaseDeg: Float = 45f) {
+        val state = _uiState.value
+        val target = state.primarySelected ?: return
+        val mesh = state.meshes[target.objId]?.takeIf { it.triangles.isNotEmpty() } ?: return
+        if (state.isBooleanRunning) return
+        val byId = state.objects.associateBy { it.objId }
+        if (SceneHierarchy.isEffectivelyLocked(target, byId)) {
+            _uiState.update { it.copy(toastMessage = "\"${target.name}\" is locked") }
+            return
+        }
+
+        val safeSub = subdivisions.coerceIn(1, 2)
+        val safeCrease = creaseDeg.coerceIn(15f, 89f)
+        _uiState.update { it.copy(isBooleanRunning = true) }
+        viewModelScope.launch {
+            val out = withContext(Dispatchers.Default) {
+                geometryKernel.smoothRefineOperation(
+                    mesh = mesh,
+                    subdivisions = safeSub,
+                    creaseAngleDeg = safeCrease,
+                    resultId = "smooth_${System.currentTimeMillis()}",
+                    resultName = "${target.name.take(52)} Smooth",
+                    colorHex = target.colorHex,
+                )?.copy(
+                    parentId = target.parentId,
+                    parametricSpec = ParametricFeatureSpec(
+                        featureId = "feat_${System.currentTimeMillis()}",
+                        opKind = FeatureOpKind.SMOOTH_REFINE,
+                        count = safeSub,
+                        paramA = safeCrease,
+                        sourceOperands = listOf(target),
+                    ),
+                )
+            }
+            _uiState.update { it.copy(isBooleanRunning = false) }
+            if (out == null) {
+                showMessage("Smooth/Refine failed")
+                return@launch
+            }
+            commitObjectsChange(
+                newObjects = state.objects.map { if (it.objId == target.objId) out else it },
+                newSelectedIds = listOf(out.objId),
+                toast = "Refined ${target.name} (x$safeSub)",
+            )
+        }
+    }
+
+    fun applyConvexHullModifier() {
+        val state = _uiState.value
+        val solidIds = state.selectedSolidIds
+        if (solidIds.isEmpty() || state.isBooleanRunning) {
+            if (solidIds.isEmpty()) showMessage("Select 1+ solids for Convex Hull")
+            return
+        }
+        val involved = solidIds.mapNotNull { id -> state.objects.firstOrNull { it.objId == id } }
+        val meshes = involved.mapNotNull { state.meshes[it.objId]?.takeIf { m -> m.triangles.isNotEmpty() } }
+        if (meshes.isEmpty()) return
+
+        _uiState.update { it.copy(isBooleanRunning = true) }
+        viewModelScope.launch {
+            val lead = involved.first()
+            val out = withContext(Dispatchers.Default) {
+                geometryKernel.convexHullOperation(
+                    meshes = meshes,
+                    resultId = "hull_${System.currentTimeMillis()}",
+                    resultName = if (involved.size > 1) "Convex Hull (${involved.size})" else "${lead.name.take(54)} Hull",
+                    colorHex = lead.colorHex,
+                )?.copy(
+                    parentId = lead.parentId,
+                    parametricSpec = ParametricFeatureSpec(
+                        featureId = "feat_${System.currentTimeMillis()}",
+                        opKind = FeatureOpKind.CONVEX_HULL,
+                        sourceOperands = involved,
+                    ),
+                )
+            }
+            _uiState.update { it.copy(isBooleanRunning = false) }
+            if (out == null) {
+                showMessage("Convex hull failed on selected geometry")
+                return@launch
+            }
+            val consumed = involved.mapTo(HashSet(involved.size)) { it.objId }
+            commitObjectsChange(
+                newObjects = state.objects.filter { it.objId !in consumed } + out,
+                newSelectedIds = listOf(out.objId),
+                toast = "Generated Convex Hull",
+            )
+        }
+    }
+
+    fun recomputeParametricFeature(objId: String, updatedSpec: ParametricFeatureSpec) {
+        val state = _uiState.value
+        val target = state.objects.firstOrNull { it.objId == objId } ?: return
+        if (state.isBooleanRunning) return
+        _uiState.update { it.copy(isBooleanRunning = true) }
+        viewModelScope.launch {
+            val rebuilt = withContext(Dispatchers.Default) {
+                ParametricFeatureEvaluator.recompute(target, updatedSpec, geometryKernel)
+            }
+            _uiState.update { it.copy(isBooleanRunning = false) }
+            if (rebuilt == null) {
+                showMessage("Failed to recompute ${updatedSpec.opKind.label}")
+                return@launch
+            }
+            commitObjectsChange(
+                newObjects = state.objects.map { if (it.objId == objId) rebuilt else it },
+                newSelectedIds = state.selectedIds,
+                toast = "Recomputed ${updatedSpec.opKind.label}",
+            )
+        }
+    }
+
+    fun toggleParametricSuppressed(objId: String) {
+        val state = _uiState.value
+        val target = state.objects.firstOrNull { it.objId == objId } ?: return
+        val spec = target.parametricSpec ?: return
+        recomputeParametricFeature(objId, spec.copy(suppressed = !spec.suppressed))
+    }
+
+    fun unpackParametricOperands(objId: String) {
+        val state = _uiState.value
+        val target = state.objects.firstOrNull { it.objId == objId } ?: return
+        val unpacked = ParametricFeatureEvaluator.unpackSourceOperands(target)
+        if (unpacked.isEmpty()) {
+            showMessage("No source operands stored in feature node")
+            return
+        }
+        val existingIds = state.objects.filter { it.objId != objId }.mapTo(HashSet()) { it.objId }
+        val normalized = unpacked.mapIndexed { idx, op ->
+            if (op.objId in existingIds) op.copy(objId = "${op.objId}_unpacked_${System.currentTimeMillis()}_$idx") else op
+        }
+        val next = state.objects.flatMap { obj ->
+            if (obj.objId == objId) normalized else listOf(obj)
+        }
+        commitObjectsChange(
+            newObjects = next,
+            newSelectedIds = normalized.map { it.objId },
+            toast = "Unpacked ${normalized.size} parametric operand${if (normalized.size == 1) "" else "s"}",
+        )
+    }
+
     fun generateExportBytes(format: ExportFormat): ByteArray {
         val state = _uiState.value
         return when (format) {
@@ -2789,6 +3452,8 @@ class CadEditorViewModel(
                 .toByteArray(Charsets.UTF_8)
             ExportFormat.OBJ -> MeshExporter.generateObj(state.projectName, state.objects, state.meshes)
                 .toByteArray(Charsets.UTF_8)
+            ExportFormat.THREE_MF -> InterchangeExporters.generate3mf(state.projectName, state.objects, state.meshes)
+            ExportFormat.GLB -> InterchangeExporters.generateGlb(state.projectName, state.objects, state.meshes)
         }
     }
 
@@ -2798,6 +3463,10 @@ class CadEditorViewModel(
             ExportFormat.OBJ -> MeshExporter.generateObj(state.projectName, state.objects, state.meshes)
             ExportFormat.STL_ASCII, ExportFormat.STL_BINARY ->
                 MeshExporter.generateStl(state.projectName, state.objects, state.meshes)
+            ExportFormat.THREE_MF ->
+                "Binary 3MF Archive (${state.projectName}) — use Save File or Share File"
+            ExportFormat.GLB ->
+                "Binary glTF 2.0 (.glb) (${state.projectName}) — use Save File or Share File"
         }
     }
 
@@ -2811,6 +3480,8 @@ class CadEditorViewModel(
         if (initialized && isDirty) {
             persistLocalDraftSync(unsynced = true)
         }
+        manifoldKernel?.dispose()
+        manifoldKernel = null
     }
 
     private companion object {

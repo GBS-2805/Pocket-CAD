@@ -5,7 +5,7 @@ Formia is a Kotlin + Jetpack Compose + OpenGL ES 3.0 parametric & direct-modelin
 ## Key Capabilities
 
 - **3D Primitives & Curves**: Box, Cylinder (chordal sagitta tessellation), Sphere, Cone, Torus, Rect, Circle, Polyline, 3-point Arc, Catmull-Rom Spline, Vector Text, Extrude, Revolve, Loft, and Bishop-frame Sweep.
-- **CSG & Edge Beveling**: Deterministic BSP/CSG booleans (`Union`, `Subtract`, `Intersect`), 2D `PolyBool` sketch booleans, and parametric Fillet/Chamfer bevels.
+- **CSG & Edge Beveling**: Offline bundled **Manifold 3.5.5 WASM** boolean kernel (`assets/kernel/`) via WebView JSON-RPC with deterministic Kotlin BSP/CSG fallback (`Union`, `Subtract`, `Intersect`), 2D `PolyBool` sketch booleans, and parametric Fillet/Chamfer bevels.
 - **OpenGL ES 3.0 Viewport**: 13 procedural Matcap shaders, Shaded/X-Ray/Wireframe modes, crease edges, point lights, 45° hatched planar Section Cuts, and vertex/face/angle measurements.
 - **Cloud Sync & Offline Drafts**: Firebase Auth (Google Sign-In via Credential Manager), Cloud Firestore compressed chunk subcollections (no 1 MiB ceiling or geometry truncation), live snapshot sync, and atomic local draft recovery.
 

@@ -1,0 +1,278 @@
+package com.example
+
+import com.example.cad.BooleanOperation
+import com.example.cad.CadKernelMath
+import com.example.cad.GeometryKernel
+import com.example.cad.HybridManifoldGeometryKernel
+import com.example.cad.ManifoldRpcCodec
+import com.example.cad.ManifoldRpcTransport
+import com.example.cad.MeshBuilder
+import com.example.data.CadKind
+import com.example.data.CadObjectDescriptor
+import com.example.data.LocalCadProjectStore
+import com.example.data.LocalDraftStore
+import com.example.data.MatcapPreset
+import com.example.data.OnboardingPreferences
+import com.example.data.ShadingMode
+import com.example.viewmodel.CadEditorViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.nio.file.Files
+import kotlin.math.abs
+
+class ManifoldBridgeAndOnboardingTest {
+
+    @Test
+    fun weldMeshVertices_deduplicatesBoxCornersAndEncodesValidRpc() {
+        val box = CadObjectDescriptor(
+            objId = "box_a",
+            name = "Box A",
+            kind = CadKind.BOX,
+            width = 4.8f,
+            height = 2.2f,
+            depth = 3.2f,
+        )
+        val cyl = CadObjectDescriptor(
+            objId = "cyl_b",
+            name = "Cyl B",
+            kind = CadKind.CYLINDER,
+            radius = 1.2f,
+            height = 2.8f,
+        )
+
+        val meshA = MeshBuilder.buildMesh(box)
+        val meshB = MeshBuilder.buildMesh(cyl)
+
+        val weldedA = ManifoldRpcCodec.weldMeshVertices(meshA)
+        val weldedB = ManifoldRpcCodec.weldMeshVertices(meshB)
+        assertNotNull(weldedA)
+        assertNotNull(weldedB)
+
+        // Box has 8 unique corner vertices and 12 triangles (36 indices)
+        assertEquals(8 * 3, weldedA!!.vertices.size)
+        assertEquals(36, weldedA.indices.size)
+        assertTrue(weldedB!!.vertices.size >= 9)
+        assertEquals(0, weldedB.indices.size % 3)
+
+        val rpcJson = ManifoldRpcCodec.encodeBooleanRequest(
+            id = "req_1",
+            operation = BooleanOperation.DIFFERENCE,
+            meshA = weldedA,
+            meshB = weldedB,
+        )
+        assertTrue(rpcJson.contains("\"id\":\"req_1\""))
+        assertTrue(rpcJson.contains("\"op\":\"boolean\""))
+        assertTrue(rpcJson.contains("\"operation\":\"DIFFERENCE\""))
+        assertTrue(rpcJson.contains("\"vertA\":["))
+        assertTrue(rpcJson.contains("\"idxB\":["))
+    }
+
+    @Test
+    fun parseResponseAndPackDescriptor_roundTripsCenterAndDimensions() {
+        val rawResponse = """
+            {
+              "id": "bool_42",
+              "ok": true,
+              "volumeUnits3": 1.0,
+              "areaUnits2": 6.0,
+              "vertices": [
+                1.0, 2.0, 3.0,
+                3.0, 2.0, 3.0,
+                3.0, 4.0, 3.0,
+                1.0, 4.0, 3.0,
+                1.0, 2.0, 5.0,
+                3.0, 2.0, 5.0,
+                3.0, 4.0, 5.0,
+                1.0, 4.0, 5.0
+              ],
+              "indices": [
+                0, 2, 1, 0, 3, 2,
+                4, 5, 6, 4, 6, 7,
+                0, 1, 5, 0, 5, 4,
+                2, 3, 7, 2, 7, 6,
+                0, 4, 7, 0, 7, 3,
+                1, 2, 6, 1, 6, 5
+              ],
+              "error": null
+            }
+        """.trimIndent()
+
+        assertEquals("bool_42", ManifoldRpcCodec.extractResponseId(rawResponse))
+        val parsed = ManifoldRpcCodec.parseResponse(rawResponse)
+        assertNotNull(parsed)
+        assertTrue(parsed!!.ok)
+        assertEquals(24, parsed.vertices.size)
+        assertEquals(36, parsed.indices.size)
+        assertEquals(1.0, parsed.volumeUnits3, 1e-6)
+
+        val desc = ManifoldRpcCodec.packCsgDescriptor(
+            vertices = parsed.vertices,
+            indices = parsed.indices,
+            resultId = "res_box",
+            resultName = "Result",
+            colorHex = 0xFF22D3EEL,
+        )
+        assertNotNull(desc)
+        assertEquals(CadKind.CSG_RESULT, desc!!.kind)
+        assertEquals(2f, desc.posX, 1e-4f)
+        assertEquals(3f, desc.posY, 1e-4f)
+        assertEquals(4f, desc.posZ, 1e-4f)
+        assertEquals(2f, desc.width, 1e-4f)
+        assertEquals(2f, desc.height, 1e-4f)
+        assertEquals(2f, desc.depth, 1e-4f)
+
+        val rebuilt = MeshBuilder.buildMesh(desc)
+        assertEquals(12, rebuilt.triangles.size)
+        assertTrue(CadKernelMath.isWatertight(rebuilt))
+        assertEquals(8000f, CadKernelMath.signedVolumeMm3(rebuilt), 15f)
+    }
+
+    @Test
+    fun hybridKernel_usesTransportWhenAvailableAndFallsBackOnErrorOrTimeout() = runBlocking {
+        val box = MeshBuilder.buildMesh(
+            CadObjectDescriptor(objId = "a", name = "A", kind = CadKind.BOX, width = 3f, height = 3f, depth = 3f),
+        )
+        val innerBox = MeshBuilder.buildMesh(
+            CadObjectDescriptor(objId = "b", name = "B", kind = CadKind.BOX, width = 1.4f, height = 4f, depth = 1.4f),
+        )
+
+        val successTransport = object : ManifoldRpcTransport {
+            override val isAvailable: Boolean = true
+            override suspend fun call(requestId: String, requestJson: String, timeoutMs: Long): String {
+                val welded = ManifoldRpcCodec.weldMeshVertices(box)!!
+                val verts = welded.vertices.joinToString(",")
+                val idxs = welded.indices.joinToString(",")
+                return """{"id":"$requestId","ok":true,"vertices":[$verts],"indices":[$idxs],"volumeUnits3":27.0,"areaUnits2":54.0}"""
+            }
+        }
+        val wasmKernel = HybridManifoldGeometryKernel(successTransport)
+        assertTrue(wasmKernel.engineName.contains("Manifold"))
+        val wasmOut = wasmKernel.booleanOperation(box, innerBox, BooleanOperation.DIFFERENCE, "w1", "Wasm", 0xFFFFFFFFL)
+        assertNotNull(wasmOut)
+        assertEquals("w1", wasmOut!!.objId)
+
+        var fallbackCalled = false
+        val fakeFallback = object : GeometryKernel {
+            override val engineName: String = "FakeFallback"
+            override suspend fun booleanOperation(
+                meshA: com.example.cad.CadMesh,
+                meshB: com.example.cad.CadMesh,
+                operation: BooleanOperation,
+                resultId: String,
+                resultName: String,
+                colorHex: Long,
+            ): CadObjectDescriptor {
+                fallbackCalled = true
+                return CadObjectDescriptor(objId = resultId, name = resultName, kind = CadKind.CSG_RESULT)
+            }
+        }
+        val failingTransport = object : ManifoldRpcTransport {
+            override val isAvailable: Boolean = true
+            override suspend fun call(requestId: String, requestJson: String, timeoutMs: Long): String =
+                """{"id":"$requestId","ok":false,"error":"Non-manifold input"}"""
+        }
+        val hybrid = HybridManifoldGeometryKernel(failingTransport, fallback = fakeFallback)
+        val fallbackOut = hybrid.booleanOperation(box, innerBox, BooleanOperation.DIFFERENCE, "f1", "Fallback", 0xFFFFFFFFL)
+        assertTrue(fallbackCalled)
+        assertNotNull(fallbackOut)
+        assertEquals("f1", fallbackOut!!.objId)
+
+        // Also verify real Kotlin fallback computes valid cutaway volume when transport is offline
+        val offlineKernel = HybridManifoldGeometryKernel(
+            object : ManifoldRpcTransport {
+                override val isAvailable: Boolean = false
+                override suspend fun call(requestId: String, requestJson: String, timeoutMs: Long): String? = null
+            },
+        )
+        val realFallbackOut = offlineKernel.booleanOperation(box, innerBox, BooleanOperation.DIFFERENCE, "f2", "RealFallback", 0xFFFFFFFFL)
+        assertNotNull(realFallbackOut)
+        val volMm3 = CadKernelMath.signedVolumeMm3(MeshBuilder.buildMesh(realFallbackOut!!))
+        assertTrue("Expected volume < 27000 mm3 after subtraction, was $volMm3", abs(volMm3 - 21120f) < 500f)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun cadEditorViewModel_autoShowsOnboardingOnceAndPersistsSeenFlag() = runBlocking {
+        val mainDispatcher = UnconfinedTestDispatcher()
+        Dispatchers.setMain(mainDispatcher)
+        val tempDir = Files.createTempDirectory("formia_onboarding_vm_test").toFile()
+        try {
+            val draftStore = LocalDraftStore(tempDir)
+            val store = LocalCadProjectStore(draftStore)
+            val userId = LocalCadProjectStore.LOCAL_USER_ID
+            val projectId = store.createProject(
+                userId = userId,
+                name = "First Launch Test",
+                shadingMode = ShadingMode.MATCAP,
+                matcapPreset = MatcapPreset.TITANIUM,
+                gridSnap = true,
+                orthographic = false,
+                objects = listOf(
+                    CadObjectDescriptor(objId = "box_1", name = "Box", kind = CadKind.BOX),
+                ),
+            ).getOrThrow()
+
+            var seen = false
+            val prefs = object : OnboardingPreferences {
+                override fun hasSeenOnboarding(): Boolean = seen
+                override fun markOnboardingSeen() {
+                    seen = true
+                }
+            }
+
+            // First launch -> shows onboarding automatically once and marks it seen
+            val firstVm = CadEditorViewModel(
+                repository = store,
+                currentUserId = userId,
+                projectId = projectId,
+                localDraftStore = draftStore,
+                onboardingPreferences = prefs,
+            )
+            kotlinx.coroutines.withTimeout(5_000L) {
+                while (firstVm.uiState.value.isLoading) {
+                    kotlinx.coroutines.delay(15L)
+                }
+            }
+            assertFalse(firstVm.uiState.value.isLoading)
+            assertTrue("Expected onboarding dialog to auto-open on first launch", firstVm.uiState.value.showOnboarding)
+            assertTrue("Expected onboarding preference to be marked seen", seen)
+
+            firstVm.dismissOnboardingCoach()
+            assertFalse(firstVm.uiState.value.showOnboarding)
+
+            // Re-opening manually via '?' help button still works
+            firstVm.showOnboardingCoach(true)
+            assertTrue(firstVm.uiState.value.showOnboarding)
+            firstVm.dismissOnboardingCoach()
+            assertFalse(firstVm.uiState.value.showOnboarding)
+
+            // Subsequent launch -> does not auto-open onboarding again
+            val secondVm = CadEditorViewModel(
+                repository = store,
+                currentUserId = userId,
+                projectId = projectId,
+                localDraftStore = draftStore,
+                onboardingPreferences = prefs,
+            )
+            kotlinx.coroutines.withTimeout(5_000L) {
+                while (secondVm.uiState.value.isLoading) {
+                    kotlinx.coroutines.delay(15L)
+                }
+            }
+            assertFalse(secondVm.uiState.value.isLoading)
+            assertFalse("Expected onboarding to remain hidden on subsequent launches", secondVm.uiState.value.showOnboarding)
+        } finally {
+            tempDir.deleteRecursively()
+            Dispatchers.resetMain()
+        }
+    }
+}

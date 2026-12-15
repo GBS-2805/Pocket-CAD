@@ -28,7 +28,13 @@ import com.example.ui.theme.AxisBlue
 import com.example.ui.theme.AxisGreen
 import com.example.ui.theme.AxisRed
 import com.example.ui.theme.ElectricCyan
+import com.example.ui.theme.HardwareCard
+import com.example.ui.theme.HardwareField
+import com.example.ui.theme.HardwareHairline
+import com.example.ui.theme.InkPrimary
 import com.example.ui.theme.PrecisionAmber
+import com.example.ui.theme.SignalCoral
+import com.example.ui.theme.SignalLime
 import com.example.ui.theme.StudioCarbon
 import com.example.ui.theme.StudioObsidian
 import com.example.viewmodel.CadTool
@@ -83,15 +89,20 @@ object CadViewportRenderer {
         val h = size.height
         if (w <= 1f || h <= 1f) return
 
-        // 1. Dark studio radial backdrop (skipped when layered over OpenGL ES 3.0 viewport)
+        // 1. Warm mineral drafting backdrop (skipped when layered over OpenGL ES 3.0 viewport)
         if (!overlayOnly) {
             drawRect(
                 brush = Brush.radialGradient(
-                    colors = listOf(Color(0xFF151B27), StudioObsidian),
-                    center = Offset(w * 0.5f, h * 0.42f),
-                    radius = max(w, h) * 0.78f,
+                    colors = listOf(Color(0xFFDFDDD6), HardwareField),
+                    center = Offset(w * 0.5f, h * 0.44f),
+                    radius = max(w, h) * 0.82f,
                 )
             )
+        }
+
+        // 1b. Subtle Viewfinder optical '+' reticle grid + centered acid-lime crosshair
+        if (overlayOnly) {
+            drawViewfinderReticleGrid(w = w, h = h)
         }
 
         // 2. Infinite floor grid & 2D sketch plane (or face-snapped) drafting grid
@@ -216,6 +227,29 @@ object CadViewportRenderer {
                         )
                     }
                 }
+                if (isSelected && textMeasurer != null) {
+                    val d = density.coerceAtLeast(1f)
+                    val segDims = SketchConstraintSolver.extractSegmentDimensions(obj, mesh).take(8)
+                    for (seg in segDims) {
+                        val midSp = camera.project(seg.midpoint3D, w, h)
+                        if (!midSp.visible) continue
+                        val badgePrefix = if (seg.constraintBadges.isNotEmpty()) {
+                            "[${seg.constraintBadges.joinToString("")}] "
+                        } else {
+                            ""
+                        }
+                        val label = badgePrefix + String.format(Locale.US, "%.1f mm", seg.lengthMm)
+                        drawMeasureBadge(
+                            textMeasurer = textMeasurer,
+                            text = label,
+                            center = Offset(midSp.x, midSp.y - 12f * d),
+                            accent = if (seg.constraintBadges.isNotEmpty()) PrecisionAmber else ElectricCyan,
+                            w = w,
+                            h = h,
+                            d = d,
+                        )
+                    }
+                }
                 continue
             }
 
@@ -224,14 +258,14 @@ object CadViewportRenderer {
             val isCutter = obj.objId in cutterSet
             val isEdgeToolSelected = isSelected && (activeTool == CadTool.FILLET || activeTool == CadTool.CHAMFER)
             val edgeColor = when {
-                isEdgeToolSelected && activeTool == CadTool.CHAMFER -> PrecisionAmber
+                isEdgeToolSelected && activeTool == CadTool.CHAMFER -> SignalCoral
                 isEdgeToolSelected && activeTool == CadTool.FILLET -> ElectricCyan
-                isCutter -> PrecisionAmber.copy(alpha = 0.96f)
-                isSelected -> ElectricCyan.copy(alpha = 0.95f)
-                shadingMode == ShadingMode.WIREFRAME -> Color(obj.colorHex).copy(alpha = 0.85f)
-                shadingMode == ShadingMode.XRAY -> ElectricCyan.copy(alpha = 0.45f)
-                shadingMode == ShadingMode.SHADED -> Color(0xFF0A0D14).copy(alpha = 0.82f)
-                else -> Color(0xFF0A0D14).copy(alpha = 0.35f)
+                isCutter -> SignalCoral.copy(alpha = 0.96f)
+                isSelected -> InkPrimary.copy(alpha = 0.94f)
+                shadingMode == ShadingMode.WIREFRAME -> InkPrimary.copy(alpha = 0.88f)
+                shadingMode == ShadingMode.XRAY -> ElectricCyan.copy(alpha = 0.62f)
+                shadingMode == ShadingMode.SHADED -> InkPrimary.copy(alpha = 0.84f)
+                else -> InkPrimary.copy(alpha = 0.48f)
             }
             val strokeWidth = when {
                 isEdgeToolSelected -> 3.4f
@@ -689,22 +723,48 @@ object CadViewportRenderer {
         val top = (center.y - boxH * 0.5f).coerceIn(6f * d, (h - boxH - 6f * d).coerceAtLeast(6f * d))
 
         drawRoundRect(
-            color = StudioCarbon.copy(alpha = 0.92f),
+            color = HardwareCard.copy(alpha = 0.96f),
             topLeft = Offset(left, top),
             size = Size(boxW, boxH),
-            cornerRadius = CornerRadius(6f * d, 6f * d),
+            cornerRadius = CornerRadius(4f * d, 4f * d),
         )
         drawRoundRect(
-            color = accent.copy(alpha = 0.78f),
+            color = InkPrimary.copy(alpha = 0.72f),
             topLeft = Offset(left, top),
             size = Size(boxW, boxH),
-            cornerRadius = CornerRadius(6f * d, 6f * d),
-            style = Stroke(width = 1.1f * d),
+            cornerRadius = CornerRadius(4f * d, 4f * d),
+            style = Stroke(width = 1.0f * d),
         )
         drawText(
             textLayoutResult = layout,
             topLeft = Offset(left + padH, top + padV),
         )
+    }
+
+    private fun DrawScope.drawViewfinderReticleGrid(w: Float, h: Float) {
+        val d = density.coerceAtLeast(1f)
+        val cols = 5
+        val rows = 4
+        val stepX = w / (cols + 1)
+        val stepY = h / (rows + 1)
+        val tickArm = 5.5f * d
+        val reticleInk = InkPrimary.copy(alpha = 0.16f)
+        for (c in 1..cols) {
+            val cx = c * stepX
+            for (r in 1..rows) {
+                val cy = r * stepY
+                drawLine(reticleInk, Offset(cx - tickArm, cy), Offset(cx + tickArm, cy), strokeWidth = 1f * d)
+                drawLine(reticleInk, Offset(cx, cy - tickArm), Offset(cx, cy + tickArm), strokeWidth = 1f * d)
+            }
+        }
+        // Center bright chartreuse/lime optical crosshair reticle
+        val midX = w * 0.5f
+        val midY = h * 0.5f
+        val centerArm = 11f * d
+        drawLine(InkPrimary.copy(alpha = 0.25f), Offset(midX - centerArm, midY), Offset(midX + centerArm, midY), strokeWidth = 2.6f * d)
+        drawLine(InkPrimary.copy(alpha = 0.25f), Offset(midX, midY - centerArm), Offset(midX, midY + centerArm), strokeWidth = 2.6f * d)
+        drawLine(SignalLime, Offset(midX - centerArm, midY), Offset(midX + centerArm, midY), strokeWidth = 1.5f * d)
+        drawLine(SignalLime, Offset(midX, midY - centerArm), Offset(midX, midY + centerArm), strokeWidth = 1.5f * d)
     }
 
     private fun DrawScope.drawSceneLightGizmos(
@@ -981,8 +1041,8 @@ object CadViewportRenderer {
         val gridHalf = 6
         for (i in -gridHalf..gridHalf) {
             val isOrigin = i == 0
-            val minorColor = Color(0xFF1D2433)
-            val majorColor = Color(0xFF283247)
+            val minorColor = HardwareHairline.copy(alpha = 0.55f)
+            val majorColor = InkPrimary.copy(alpha = 0.22f)
             val lineCol = if (i % 2 == 0) majorColor else minorColor
 
             if (!isOrigin) {

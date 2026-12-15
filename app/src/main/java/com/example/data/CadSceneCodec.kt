@@ -15,7 +15,8 @@ import kotlin.math.min
  */
 object CadSceneCodec {
     private const val MAGIC = 0x464D4331 // "FMC1"
-    private const val VERSION = 1
+    private const val VERSION = 2
+    private const val MAX_FEATURE_DEPTH = 8
     const val DEFAULT_CHUNK_CHAR_LIMIT = 450_000
     const val MAX_CHUNKS = 64
 
@@ -59,71 +60,7 @@ object CadSceneCodec {
             out.writeInt(VERSION)
             out.writeInt(objects.size)
             for (obj in objects) {
-                out.writeUTF(obj.objId)
-                out.writeUTF(obj.name)
-                out.writeUTF(obj.kind.id)
-                out.writeBoolean(obj.parentId != null)
-                if (obj.parentId != null) out.writeUTF(obj.parentId)
-                out.writeBoolean(obj.collapsed)
-
-                out.writeFloat(obj.posX)
-                out.writeFloat(obj.posY)
-                out.writeFloat(obj.posZ)
-                out.writeFloat(obj.rotX)
-                out.writeFloat(obj.rotY)
-                out.writeFloat(obj.rotZ)
-                out.writeFloat(obj.scaleX)
-                out.writeFloat(obj.scaleY)
-                out.writeFloat(obj.scaleZ)
-
-                out.writeFloat(obj.width)
-                out.writeFloat(obj.height)
-                out.writeFloat(obj.depth)
-                out.writeFloat(obj.radius)
-                out.writeFloat(obj.extrudeHeight)
-                out.writeFloat(obj.filletRadius)
-                out.writeFloat(obj.chamferAmount)
-                out.writeFloat(obj.revolveAngleDeg)
-                out.writeUTF(obj.revolveAxis)
-                out.writeUTF(obj.sketchText)
-                out.writeFloat(obj.textSizeMm)
-                out.writeFloat(obj.lightIntensity)
-                out.writeBoolean(obj.visible)
-                out.writeBoolean(obj.locked)
-                out.writeLong(obj.colorHex)
-                out.writeUTF(obj.sketchPlane.id)
-
-                val frame = obj.customPlaneFrame
-                out.writeBoolean(frame != null)
-                if (frame != null) {
-                    out.writeFloat(frame.originX)
-                    out.writeFloat(frame.originY)
-                    out.writeFloat(frame.originZ)
-                    out.writeFloat(frame.normalX)
-                    out.writeFloat(frame.normalY)
-                    out.writeFloat(frame.normalZ)
-                    out.writeFloat(frame.uX)
-                    out.writeFloat(frame.uY)
-                    out.writeFloat(frame.uZ)
-                    out.writeFloat(frame.vX)
-                    out.writeFloat(frame.vY)
-                    out.writeFloat(frame.vZ)
-                    out.writeUTF(frame.label)
-                }
-
-                writeFloatList(out, obj.sketchPoints)
-                writeFloatList(out, obj.surfacingData)
-
-                out.writeInt(obj.holeLoops.size)
-                for (loop in obj.holeLoops) {
-                    writeFloatList(out, loop)
-                }
-
-                writeFloatList(out, obj.bakedVertices)
-                out.writeInt(obj.bakedIndices.size)
-                for (idx in obj.bakedIndices) {
-                    out.writeInt(idx)
-                }
+                writeObjectBinary(out, obj, depth = 0)
             }
         }
         return baos.toByteArray()
@@ -134,114 +71,268 @@ object CadSceneCodec {
             val magic = input.readInt()
             require(magic == MAGIC) { "Invalid Formia scene codec header." }
             val version = input.readInt()
-            require(version == VERSION) { "Unsupported scene codec version: $version" }
+            require(version in 1..VERSION) { "Unsupported scene codec version: $version" }
             val count = input.readInt()
             require(count in 0..10_000) { "Invalid object count: $count" }
             val result = ArrayList<CadObjectDescriptor>(count)
             repeat(count) {
-                val objId = input.readUTF()
-                val name = input.readUTF()
-                val kind = CadKind.fromId(input.readUTF())
-                val hasParent = input.readBoolean()
-                val parentId = if (hasParent) input.readUTF() else null
-                val collapsed = input.readBoolean()
-
-                val posX = input.readFloat()
-                val posY = input.readFloat()
-                val posZ = input.readFloat()
-                val rotX = input.readFloat()
-                val rotY = input.readFloat()
-                val rotZ = input.readFloat()
-                val scaleX = input.readFloat()
-                val scaleY = input.readFloat()
-                val scaleZ = input.readFloat()
-
-                val width = input.readFloat()
-                val height = input.readFloat()
-                val depth = input.readFloat()
-                val radius = input.readFloat()
-                val extrudeHeight = input.readFloat()
-                val filletRadius = input.readFloat()
-                val chamferAmount = input.readFloat()
-                val revolveAngleDeg = input.readFloat()
-                val revolveAxis = input.readUTF()
-                val sketchText = input.readUTF()
-                val textSizeMm = input.readFloat()
-                val lightIntensity = input.readFloat()
-                val visible = input.readBoolean()
-                val locked = input.readBoolean()
-                val colorHex = input.readLong()
-                val sketchPlane = SketchPlane.fromId(input.readUTF())
-
-                val customPlaneFrame = if (input.readBoolean()) {
-                    SketchPlaneFrame(
-                        originX = input.readFloat(),
-                        originY = input.readFloat(),
-                        originZ = input.readFloat(),
-                        normalX = input.readFloat(),
-                        normalY = input.readFloat(),
-                        normalZ = input.readFloat(),
-                        uX = input.readFloat(),
-                        uY = input.readFloat(),
-                        uZ = input.readFloat(),
-                        vX = input.readFloat(),
-                        vY = input.readFloat(),
-                        vZ = input.readFloat(),
-                        label = input.readUTF(),
-                    )
-                } else null
-
-                val sketchPoints = readFloatList(input)
-                val surfacingData = readFloatList(input)
-                val holeCount = input.readInt()
-                val holeLoops = List(holeCount) { readFloatList(input) }
-                val bakedVertices = readFloatList(input)
-                val idxCount = input.readInt()
-                val bakedIndices = List(idxCount) { input.readInt() }
-
-                result.add(
-                    CadObjectDescriptor(
-                        objId = objId,
-                        name = name,
-                        kind = kind,
-                        parentId = parentId,
-                        collapsed = collapsed,
-                        posX = posX,
-                        posY = posY,
-                        posZ = posZ,
-                        rotX = rotX,
-                        rotY = rotY,
-                        rotZ = rotZ,
-                        scaleX = scaleX,
-                        scaleY = scaleY,
-                        scaleZ = scaleZ,
-                        width = width,
-                        height = height,
-                        depth = depth,
-                        radius = radius,
-                        extrudeHeight = extrudeHeight,
-                        filletRadius = filletRadius,
-                        chamferAmount = chamferAmount,
-                        revolveAngleDeg = revolveAngleDeg,
-                        revolveAxis = revolveAxis,
-                        sketchText = sketchText,
-                        textSizeMm = textSizeMm,
-                        lightIntensity = lightIntensity,
-                        visible = visible,
-                        locked = locked,
-                        colorHex = colorHex,
-                        sketchPlane = sketchPlane,
-                        customPlaneFrame = customPlaneFrame,
-                        sketchPoints = sketchPoints,
-                        surfacingData = surfacingData,
-                        holeLoops = holeLoops,
-                        bakedVertices = bakedVertices,
-                        bakedIndices = bakedIndices,
-                    )
-                )
+                result.add(readObjectBinary(input, version, depth = 0))
             }
             return result
         }
+    }
+
+    private fun writeObjectBinary(out: DataOutputStream, obj: CadObjectDescriptor, depth: Int) {
+        out.writeUTF(obj.objId)
+        out.writeUTF(obj.name)
+        out.writeUTF(obj.kind.id)
+        out.writeBoolean(obj.parentId != null)
+        if (obj.parentId != null) out.writeUTF(obj.parentId)
+        out.writeBoolean(obj.collapsed)
+
+        out.writeFloat(obj.posX)
+        out.writeFloat(obj.posY)
+        out.writeFloat(obj.posZ)
+        out.writeFloat(obj.rotX)
+        out.writeFloat(obj.rotY)
+        out.writeFloat(obj.rotZ)
+        out.writeFloat(obj.scaleX)
+        out.writeFloat(obj.scaleY)
+        out.writeFloat(obj.scaleZ)
+
+        out.writeFloat(obj.width)
+        out.writeFloat(obj.height)
+        out.writeFloat(obj.depth)
+        out.writeFloat(obj.radius)
+        out.writeFloat(obj.extrudeHeight)
+        out.writeFloat(obj.filletRadius)
+        out.writeFloat(obj.chamferAmount)
+        out.writeFloat(obj.revolveAngleDeg)
+        out.writeUTF(obj.revolveAxis)
+        out.writeUTF(obj.sketchText)
+        out.writeFloat(obj.textSizeMm)
+        out.writeFloat(obj.lightIntensity)
+        out.writeBoolean(obj.visible)
+        out.writeBoolean(obj.locked)
+        out.writeLong(obj.colorHex)
+        out.writeUTF(obj.sketchPlane.id)
+
+        val frame = obj.customPlaneFrame
+        out.writeBoolean(frame != null)
+        if (frame != null) {
+            out.writeFloat(frame.originX)
+            out.writeFloat(frame.originY)
+            out.writeFloat(frame.originZ)
+            out.writeFloat(frame.normalX)
+            out.writeFloat(frame.normalY)
+            out.writeFloat(frame.normalZ)
+            out.writeFloat(frame.uX)
+            out.writeFloat(frame.uY)
+            out.writeFloat(frame.uZ)
+            out.writeFloat(frame.vX)
+            out.writeFloat(frame.vY)
+            out.writeFloat(frame.vZ)
+            out.writeUTF(frame.label)
+        }
+
+        writeFloatList(out, obj.sketchPoints)
+        writeFloatList(out, obj.surfacingData)
+
+        out.writeInt(obj.holeLoops.size)
+        for (loop in obj.holeLoops) {
+            writeFloatList(out, loop)
+        }
+
+        writeFloatList(out, obj.bakedVertices)
+        out.writeInt(obj.bakedIndices.size)
+        for (idx in obj.bakedIndices) {
+            out.writeInt(idx)
+        }
+
+        // Version 2 fields: 2D Sketch Constraints + Parametric Feature Tree Spec
+        out.writeInt(obj.sketchConstraints.size)
+        for (c in obj.sketchConstraints) {
+            out.writeUTF(c.id)
+            out.writeUTF(c.kind.id)
+            out.writeInt(c.edgeA)
+            out.writeInt(c.edgeB)
+            out.writeFloat(c.targetMm)
+            out.writeBoolean(c.partnerObjId != null)
+            if (c.partnerObjId != null) out.writeUTF(c.partnerObjId)
+        }
+
+        val spec = if (depth < MAX_FEATURE_DEPTH) obj.parametricSpec else null
+        out.writeBoolean(spec != null)
+        if (spec != null) {
+            out.writeUTF(spec.featureId)
+            out.writeUTF(spec.opKind.id)
+            out.writeUTF(spec.operationName)
+            out.writeFloat(spec.paramA)
+            out.writeFloat(spec.paramB)
+            out.writeFloat(spec.paramC)
+            out.writeInt(spec.count)
+            out.writeUTF(spec.axis)
+            out.writeBoolean(spec.suppressed)
+            out.writeInt(spec.sourceOperands.size)
+            for (operand in spec.sourceOperands) {
+                writeObjectBinary(out, operand, depth + 1)
+            }
+        }
+    }
+
+    private fun readObjectBinary(input: DataInputStream, version: Int, depth: Int): CadObjectDescriptor {
+        require(depth <= MAX_FEATURE_DEPTH + 1) { "Parametric feature depth limit exceeded" }
+        val objId = input.readUTF()
+        val name = input.readUTF()
+        val kind = CadKind.fromId(input.readUTF())
+        val hasParent = input.readBoolean()
+        val parentId = if (hasParent) input.readUTF() else null
+        val collapsed = input.readBoolean()
+
+        val posX = input.readFloat()
+        val posY = input.readFloat()
+        val posZ = input.readFloat()
+        val rotX = input.readFloat()
+        val rotY = input.readFloat()
+        val rotZ = input.readFloat()
+        val scaleX = input.readFloat()
+        val scaleY = input.readFloat()
+        val scaleZ = input.readFloat()
+
+        val width = input.readFloat()
+        val height = input.readFloat()
+        val depthDim = input.readFloat()
+        val radius = input.readFloat()
+        val extrudeHeight = input.readFloat()
+        val filletRadius = input.readFloat()
+        val chamferAmount = input.readFloat()
+        val revolveAngleDeg = input.readFloat()
+        val revolveAxis = input.readUTF()
+        val sketchText = input.readUTF()
+        val textSizeMm = input.readFloat()
+        val lightIntensity = input.readFloat()
+        val visible = input.readBoolean()
+        val locked = input.readBoolean()
+        val colorHex = input.readLong()
+        val sketchPlane = SketchPlane.fromId(input.readUTF())
+
+        val customPlaneFrame = if (input.readBoolean()) {
+            SketchPlaneFrame(
+                originX = input.readFloat(),
+                originY = input.readFloat(),
+                originZ = input.readFloat(),
+                normalX = input.readFloat(),
+                normalY = input.readFloat(),
+                normalZ = input.readFloat(),
+                uX = input.readFloat(),
+                uY = input.readFloat(),
+                uZ = input.readFloat(),
+                vX = input.readFloat(),
+                vY = input.readFloat(),
+                vZ = input.readFloat(),
+                label = input.readUTF(),
+            )
+        } else null
+
+        val sketchPoints = readFloatList(input)
+        val surfacingData = readFloatList(input)
+        val holeCount = input.readInt()
+        val holeLoops = List(holeCount) { readFloatList(input) }
+        val bakedVertices = readFloatList(input)
+        val idxCount = input.readInt()
+        val bakedIndices = List(idxCount) { input.readInt() }
+
+        val sketchConstraints = if (version >= 2) {
+            val cCount = input.readInt()
+            require(cCount in 0..512) { "Invalid sketch constraint count: $cCount" }
+            buildList(cCount) {
+                repeat(cCount) {
+                    val cid = input.readUTF()
+                    val cKind = SketchConstraintKind.fromId(input.readUTF())
+                    val edgeA = input.readInt()
+                    val edgeB = input.readInt()
+                    val targetMm = input.readFloat()
+                    val partner = if (input.readBoolean()) input.readUTF() else null
+                    if (cKind != null) {
+                        add(SketchConstraint(cid, cKind, edgeA, edgeB, targetMm, partner))
+                    }
+                }
+            }
+        } else {
+            emptyList()
+        }
+
+        val parametricSpec = if (version >= 2 && input.readBoolean()) {
+            val fid = input.readUTF()
+            val opKind = FeatureOpKind.fromId(input.readUTF())
+            val opName = input.readUTF()
+            val paramA = input.readFloat()
+            val paramB = input.readFloat()
+            val paramC = input.readFloat()
+            val cnt = input.readInt()
+            val ax = input.readUTF()
+            val suppressed = input.readBoolean()
+            val opCount = input.readInt()
+            require(opCount in 0..128) { "Invalid parametric operand count: $opCount" }
+            val operands = List(opCount) { readObjectBinary(input, version, depth + 1) }
+            opKind?.let {
+                ParametricFeatureSpec(
+                    featureId = fid,
+                    opKind = it,
+                    operationName = opName,
+                    paramA = paramA,
+                    paramB = paramB,
+                    paramC = paramC,
+                    count = cnt,
+                    axis = ax,
+                    suppressed = suppressed,
+                    sourceOperands = operands,
+                )
+            }
+        } else {
+            null
+        }
+
+        return CadObjectDescriptor(
+            objId = objId,
+            name = name,
+            kind = kind,
+            parentId = parentId,
+            collapsed = collapsed,
+            posX = posX,
+            posY = posY,
+            posZ = posZ,
+            rotX = rotX,
+            rotY = rotY,
+            rotZ = rotZ,
+            scaleX = scaleX,
+            scaleY = scaleY,
+            scaleZ = scaleZ,
+            width = width,
+            height = height,
+            depth = depthDim,
+            radius = radius,
+            extrudeHeight = extrudeHeight,
+            filletRadius = filletRadius,
+            chamferAmount = chamferAmount,
+            revolveAngleDeg = revolveAngleDeg,
+            revolveAxis = revolveAxis,
+            sketchText = sketchText,
+            textSizeMm = textSizeMm,
+            lightIntensity = lightIntensity,
+            visible = visible,
+            locked = locked,
+            colorHex = colorHex,
+            sketchPlane = sketchPlane,
+            customPlaneFrame = customPlaneFrame,
+            sketchPoints = sketchPoints,
+            surfacingData = surfacingData,
+            holeLoops = holeLoops,
+            bakedVertices = bakedVertices,
+            bakedIndices = bakedIndices,
+            sketchConstraints = sketchConstraints,
+            parametricSpec = parametricSpec,
+        )
     }
 
     private fun writeFloatList(out: DataOutputStream, values: List<Float>) {

@@ -53,6 +53,66 @@ interface GeometryKernel {
         resultName: String,
         colorHex: Long,
     ): CadObjectDescriptor?
+
+    suspend fun hollowShellOperation(
+        mesh: CadMesh,
+        wallThicknessUnits: Float,
+        resultId: String,
+        resultName: String,
+        colorHex: Long,
+    ): CadObjectDescriptor? = KotlinDeterministicKernel.hollowShellOperation(
+        mesh = mesh,
+        wallThicknessUnits = wallThicknessUnits,
+        resultId = resultId,
+        resultName = resultName,
+        colorHex = colorHex,
+    )
+
+    suspend fun planarSplitOperation(
+        mesh: CadMesh,
+        normal: Vec3,
+        offsetUnits: Float,
+        resultIdPos: String,
+        resultIdNeg: String,
+        baseName: String,
+        colorHex: Long,
+    ): Pair<CadObjectDescriptor, CadObjectDescriptor>? = KotlinDeterministicKernel.planarSplitOperation(
+        mesh = mesh,
+        normal = normal,
+        offsetUnits = offsetUnits,
+        resultIdPos = resultIdPos,
+        resultIdNeg = resultIdNeg,
+        baseName = baseName,
+        colorHex = colorHex,
+    )
+
+    suspend fun smoothRefineOperation(
+        mesh: CadMesh,
+        subdivisions: Int,
+        creaseAngleDeg: Float,
+        resultId: String,
+        resultName: String,
+        colorHex: Long,
+    ): CadObjectDescriptor? = KotlinDeterministicKernel.smoothRefineOperation(
+        mesh = mesh,
+        subdivisions = subdivisions,
+        creaseAngleDeg = creaseAngleDeg,
+        resultId = resultId,
+        resultName = resultName,
+        colorHex = colorHex,
+    )
+
+    suspend fun convexHullOperation(
+        meshes: List<CadMesh>,
+        resultId: String,
+        resultName: String,
+        colorHex: Long,
+    ): CadObjectDescriptor? = KotlinDeterministicKernel.convexHullOperation(
+        meshes = meshes,
+        resultId = resultId,
+        resultName = resultName,
+        colorHex = colorHex,
+    )
 }
 
 object CadKernelMath {
@@ -244,6 +304,65 @@ object KotlinDeterministicKernel : GeometryKernel {
         meshA = meshA,
         meshB = meshB,
         operation = operation,
+        resultId = resultId,
+        resultName = resultName,
+        colorHex = colorHex,
+    )
+
+    override suspend fun hollowShellOperation(
+        mesh: CadMesh,
+        wallThicknessUnits: Float,
+        resultId: String,
+        resultName: String,
+        colorHex: Long,
+    ): CadObjectDescriptor? = IndustrialModifiers.hollowShell(
+        mesh = mesh,
+        wallThicknessUnits = wallThicknessUnits,
+        resultId = resultId,
+        resultName = resultName,
+        colorHex = colorHex,
+    )
+
+    override suspend fun planarSplitOperation(
+        mesh: CadMesh,
+        normal: Vec3,
+        offsetUnits: Float,
+        resultIdPos: String,
+        resultIdNeg: String,
+        baseName: String,
+        colorHex: Long,
+    ): Pair<CadObjectDescriptor, CadObjectDescriptor>? = IndustrialModifiers.planarSplit(
+        mesh = mesh,
+        normal = normal,
+        offsetUnits = offsetUnits,
+        resultIdPos = resultIdPos,
+        resultIdNeg = resultIdNeg,
+        baseName = baseName,
+        colorHex = colorHex,
+    )
+
+    override suspend fun smoothRefineOperation(
+        mesh: CadMesh,
+        subdivisions: Int,
+        creaseAngleDeg: Float,
+        resultId: String,
+        resultName: String,
+        colorHex: Long,
+    ): CadObjectDescriptor? = IndustrialModifiers.smoothRefine(
+        mesh = mesh,
+        subdivisions = subdivisions,
+        resultId = resultId,
+        resultName = resultName,
+        colorHex = colorHex,
+    )
+
+    override suspend fun convexHullOperation(
+        meshes: List<CadMesh>,
+        resultId: String,
+        resultName: String,
+        colorHex: Long,
+    ): CadObjectDescriptor? = IndustrialModifiers.convexHull(
+        meshes = meshes,
         resultId = resultId,
         resultName = resultName,
         colorHex = colorHex,

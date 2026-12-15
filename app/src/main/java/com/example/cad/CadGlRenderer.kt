@@ -47,9 +47,9 @@ class CadGlRenderer(
     private data class CachedObjectBuffers(
         val meshRef: CadMesh,
         val triVertexCount: Int,
-        val triBuffer: FloatBuffer?,
+        val triVboId: Int,
         val edgeVertexCount: Int,
-        val edgeBuffer: FloatBuffer?,
+        val edgeVboId: Int,
     )
 
     @Volatile
@@ -109,7 +109,9 @@ class CadGlRenderer(
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         reportedShaderError = null
-        GLES30.glClearColor(0.043f, 0.055f, 0.078f, 1.0f) // #0B0E14 StudioObsidian
+        // Old VBO handles belong to the destroyed EGL context; reset cleanly before allocating new ones.
+        meshBufferCache.clear()
+        GLES30.glClearColor(0.831f, 0.827f, 0.808f, 1.0f) // #D4D3CE HardwareField
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
         GLES30.glDepthFunc(GLES30.GL_LEQUAL)
         GLES30.glDisable(GLES30.GL_CULL_FACE)
@@ -166,9 +168,16 @@ class CadGlRenderer(
         }
         val hasAnyLightInScene = snap.objects.any { it.kind == CadKind.LIGHT }
 
-        // Prune removed objects from float buffer cache
+        // Prune removed objects from GPU VBO cache and release their buffers
         val activeIds = snap.objects.mapTo(HashSet(snap.objects.size)) { it.objId }
-        meshBufferCache.keys.retainAll(activeIds)
+        val cacheIter = meshBufferCache.entries.iterator()
+        while (cacheIter.hasNext()) {
+            val entry = cacheIter.next()
+            if (entry.key !in activeIds) {
+                releaseBuffers(entry.value)
+                cacheIter.remove()
+            }
+        }
 
         val sectionN = snap.sectionAxis.normal
         val secEnabledInt = if (snap.sectionEnabled) 1 else 0
@@ -253,34 +262,34 @@ class CadGlRenderer(
                 val mesh = snap.meshes[obj.objId] ?: continue
                 if (mesh.triangles.isEmpty()) continue
                 val cached = getOrBuildBuffers(obj.objId, mesh)
-                val triBuf = cached.triBuffer ?: continue
+                if (cached.triVboId == 0 || cached.triVertexCount <= 0) continue
 
                 val baseCol = Color(obj.colorHex)
                 val isSelected = obj.objId in selectedSet
                 val isCutter = obj.objId in cutterSet
                 GLES30.glUniform3f(sBaseColorLoc, baseCol.red, baseCol.green, baseCol.blue)
                 if (isCutter) {
-                    GLES30.glUniform3f(sSelectColorLoc, 0.96f, 0.62f, 0.04f) // PrecisionAmber
-                    GLES30.glUniform1f(sSelectWeightLoc, 0.22f)
+                    GLES30.glUniform3f(sSelectColorLoc, 0.914f, 0.384f, 0.271f) // SignalCoral
+                    GLES30.glUniform1f(sSelectWeightLoc, 0.24f)
                 } else if (isSelected) {
-                    GLES30.glUniform3f(sSelectColorLoc, 0.133f, 0.827f, 0.933f) // ElectricCyan
-                    GLES30.glUniform1f(sSelectWeightLoc, 0.16f)
+                    GLES30.glUniform3f(sSelectColorLoc, 0.055f, 0.455f, 0.565f) // BlueprintTeal
+                    GLES30.glUniform1f(sSelectWeightLoc, 0.18f)
                 } else {
                     GLES30.glUniform3f(sSelectColorLoc, 0f, 0f, 0f)
                     GLES30.glUniform1f(sSelectWeightLoc, 0f)
                 }
 
-                triBuf.position(0)
+                GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, cached.triVboId)
                 GLES30.glEnableVertexAttribArray(0)
-                GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 24, triBuf)
-                triBuf.position(3)
+                GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 24, 0)
                 GLES30.glEnableVertexAttribArray(1)
-                GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, 24, triBuf)
+                GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, 24, 12)
 
                 GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, cached.triVertexCount)
 
                 GLES30.glDisableVertexAttribArray(0)
                 GLES30.glDisableVertexAttribArray(1)
+                GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
             }
 
             GLES30.glDisable(GLES30.GL_POLYGON_OFFSET_FILL)
@@ -301,8 +310,7 @@ class CadGlRenderer(
             val mesh = snap.meshes[obj.objId] ?: continue
             if (mesh.triangles.isEmpty()) continue // 2D sketches drawn in crisp vector HUD overlay
             val cached = getOrBuildBuffers(obj.objId, mesh)
-            val edgeBuf = cached.edgeBuffer ?: continue
-            if (cached.edgeVertexCount <= 0) continue
+            if (cached.edgeVboId == 0 || cached.edgeVertexCount <= 0) continue
 
             val isSelected = obj.objId in selectedSet
             val isCutter = obj.objId in cutterSet
@@ -310,36 +318,37 @@ class CadGlRenderer(
 
             when {
                 isCutter -> {
-                    GLES30.glLineWidth(3.2f)
-                    GLES30.glUniform4f(lColorLoc, 0.96f, 0.62f, 0.04f, 0.96f)
+                    GLES30.glLineWidth(3.4f)
+                    GLES30.glUniform4f(lColorLoc, 0.914f, 0.384f, 0.271f, 0.98f)
                 }
                 isSelected -> {
                     GLES30.glLineWidth(3.2f)
-                    GLES30.glUniform4f(lColorLoc, 0.133f, 0.827f, 0.933f, 0.96f)
+                    GLES30.glUniform4f(lColorLoc, 0.082f, 0.086f, 0.098f, 0.96f)
                 }
                 snap.shadingMode == ShadingMode.WIREFRAME -> {
                     GLES30.glLineWidth(2.2f)
-                    GLES30.glUniform4f(lColorLoc, baseCol.red, baseCol.green, baseCol.blue, 0.88f)
+                    GLES30.glUniform4f(lColorLoc, 0.082f, 0.086f, 0.098f, 0.90f)
                 }
                 snap.shadingMode == ShadingMode.XRAY -> {
-                    GLES30.glLineWidth(1.6f)
-                    GLES30.glUniform4f(lColorLoc, 0.133f, 0.827f, 0.933f, 0.45f)
+                    GLES30.glLineWidth(1.8f)
+                    GLES30.glUniform4f(lColorLoc, 0.055f, 0.455f, 0.565f, 0.62f)
                 }
                 snap.shadingMode == ShadingMode.SHADED -> {
                     GLES30.glLineWidth(2.4f)
-                    GLES30.glUniform4f(lColorLoc, 0.04f, 0.05f, 0.08f, 0.85f)
+                    GLES30.glUniform4f(lColorLoc, 0.082f, 0.086f, 0.098f, 0.88f)
                 }
                 else -> {
                     GLES30.glLineWidth(2.0f)
-                    GLES30.glUniform4f(lColorLoc, 0.04f, 0.05f, 0.08f, 0.42f)
+                    GLES30.glUniform4f(lColorLoc, 0.082f, 0.086f, 0.098f, 0.55f)
                 }
             }
 
-            edgeBuf.position(0)
+            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, cached.edgeVboId)
             GLES30.glEnableVertexAttribArray(0)
-            GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 12, edgeBuf)
+            GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 12, 0)
             GLES30.glDrawArrays(GLES30.GL_LINES, 0, cached.edgeVertexCount)
             GLES30.glDisableVertexAttribArray(0)
+            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
         }
         GLES30.glDisable(GLES30.GL_BLEND)
     }
@@ -378,10 +387,13 @@ class CadGlRenderer(
         if (existing != null && existing.meshRef === mesh) {
             return existing
         }
+        if (existing != null) {
+            releaseBuffers(existing)
+        }
 
         val triCount = mesh.triangles.size
         val triVertCount = triCount * 3
-        val triBuf = if (triCount > 0) {
+        val triVboId = if (triCount > 0) {
             val buf = ByteBuffer.allocateDirect(triVertCount * 6 * 4)
                 .order(ByteOrder.nativeOrder())
                 .asFloatBuffer()
@@ -395,13 +407,13 @@ class CadGlRenderer(
                 buf.put(n.x); buf.put(n.y); buf.put(n.z)
             }
             buf.position(0)
-            buf
+            uploadStaticFloatVbo(buf)
         } else {
-            null
+            0
         }
 
         val edgeVertCount = mesh.edges.size * 2
-        val edgeBuf = if (mesh.edges.isNotEmpty()) {
+        val edgeVboId = if (mesh.edges.isNotEmpty()) {
             val buf = ByteBuffer.allocateDirect(edgeVertCount * 3 * 4)
                 .order(ByteOrder.nativeOrder())
                 .asFloatBuffer()
@@ -410,18 +422,44 @@ class CadGlRenderer(
                 buf.put(e.b.x); buf.put(e.b.y); buf.put(e.b.z)
             }
             buf.position(0)
-            buf
+            uploadStaticFloatVbo(buf)
         } else {
-            null
+            0
         }
 
         return CachedObjectBuffers(
             meshRef = mesh,
             triVertexCount = triVertCount,
-            triBuffer = triBuf,
+            triVboId = triVboId,
             edgeVertexCount = edgeVertCount,
-            edgeBuffer = edgeBuf,
+            edgeVboId = edgeVboId,
         ).also { meshBufferCache[objId] = it }
+    }
+
+    private fun uploadStaticFloatVbo(buf: FloatBuffer): Int {
+        val ids = IntArray(1)
+        GLES30.glGenBuffers(1, ids, 0)
+        val id = ids[0]
+        if (id == 0) return 0
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, id)
+        GLES30.glBufferData(
+            GLES30.GL_ARRAY_BUFFER,
+            buf.capacity() * 4,
+            buf,
+            GLES30.GL_STATIC_DRAW,
+        )
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+        return id
+    }
+
+    private fun releaseBuffers(cached: CachedObjectBuffers) {
+        val ids = IntArray(2)
+        var count = 0
+        if (cached.triVboId != 0) ids[count++] = cached.triVboId
+        if (cached.edgeVboId != 0) ids[count++] = cached.edgeVboId
+        if (count > 0) {
+            GLES30.glDeleteBuffers(count, ids, 0)
+        }
     }
 
     private fun linkProgram(label: String, vertSrc: String, fragSrc: String): Int {

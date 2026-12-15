@@ -221,6 +221,138 @@ data class SketchPlaneFrame(
     }
 }
 
+enum class SketchConstraintKind(
+    val id: String,
+    val label: String,
+    val shortBadge: String,
+) {
+    HORIZONTAL("horizontal", "Horizontal", "H"),
+    VERTICAL("vertical", "Vertical", "V"),
+    EQUAL_LENGTH("equal_length", "Equal Length", "="),
+    PERPENDICULAR("perpendicular", "Perpendicular", "⊥"),
+    CONCENTRIC("concentric", "Concentric", "◎"),
+    TANGENT("tangent", "Tangent", "⌒"),
+    FIXED_LENGTH("fixed_length", "Fixed Length", "L"),
+    FIXED_RADIUS("fixed_radius", "Fixed Radius", "R");
+
+    companion object {
+        fun fromId(raw: String?): SketchConstraintKind? =
+            entries.firstOrNull { it.id == raw }
+    }
+}
+
+data class SketchConstraint(
+    val id: String,
+    val kind: SketchConstraintKind,
+    val edgeA: Int = 0,
+    val edgeB: Int = -1,
+    val targetMm: Float = 0f,
+    val partnerObjId: String? = null,
+) {
+    fun toFirestoreMap(): Map<String, Any> {
+        val m = mutableMapOf<String, Any>(
+            "id" to id,
+            "kind" to kind.id,
+            "edgeA" to edgeA,
+            "edgeB" to edgeB,
+            "targetMm" to targetMm.toDouble(),
+        )
+        if (!partnerObjId.isNullOrBlank()) m["partnerObjId"] = partnerObjId
+        return m
+    }
+
+    companion object {
+        fun fromFirestoreMap(raw: Map<*, *>?): SketchConstraint? {
+            if (raw == null) return null
+            val kind = SketchConstraintKind.fromId(raw["kind"] as? String) ?: return null
+            return SketchConstraint(
+                id = (raw["id"] as? String).orEmpty().ifBlank { "c_${System.nanoTime()}" },
+                kind = kind,
+                edgeA = (raw["edgeA"] as? Number)?.toInt() ?: 0,
+                edgeB = (raw["edgeB"] as? Number)?.toInt() ?: -1,
+                targetMm = (raw["targetMm"] as? Number)?.toFloat() ?: 0f,
+                partnerObjId = (raw["partnerObjId"] as? String)?.takeIf { it.isNotBlank() },
+            )
+        }
+    }
+}
+
+enum class FeatureOpKind(val id: String, val label: String) {
+    BOOLEAN("boolean", "Boolean"),
+    SHELL("shell", "Hollow Shell"),
+    MIRROR("mirror", "Mirror"),
+    PATTERN_LINEAR("pattern_linear", "Linear Pattern"),
+    PATTERN_CIRCULAR("pattern_circular", "Circular Pattern"),
+    PLANAR_SPLIT("planar_split", "Planar Split"),
+    SMOOTH_REFINE("smooth_refine", "Smooth / Refine"),
+    CONVEX_HULL("convex_hull", "Convex Hull");
+
+    companion object {
+        fun fromId(raw: String?): FeatureOpKind? =
+            entries.firstOrNull { it.id == raw }
+    }
+}
+
+data class ParametricFeatureSpec(
+    val featureId: String,
+    val opKind: FeatureOpKind,
+    val operationName: String = "",
+    val paramA: Float = 0f,
+    val paramB: Float = 0f,
+    val paramC: Float = 0f,
+    val count: Int = 1,
+    val axis: String = "X",
+    val suppressed: Boolean = false,
+    val sourceOperands: List<CadObjectDescriptor> = emptyList(),
+) {
+    fun toFirestoreMap(): Map<String, Any> = mapOf(
+        "featureId" to featureId,
+        "opKind" to opKind.id,
+        "operationName" to operationName,
+        "paramA" to paramA.toDouble(),
+        "paramB" to paramB.toDouble(),
+        "paramC" to paramC.toDouble(),
+        "count" to count,
+        "axis" to axis,
+        "suppressed" to suppressed,
+        "sourceOperands" to sourceOperands.map { it.toFirestoreMap() },
+    )
+
+    companion object {
+        fun fromFirestoreMap(raw: Map<*, *>?): ParametricFeatureSpec? {
+            if (raw == null) return null
+            val opKind = FeatureOpKind.fromId(raw["opKind"] as? String) ?: return null
+            val rawOps = (raw["sourceOperands"] as? List<*>)
+                ?.mapNotNull { entry -> (entry as? Map<*, *>)?.let { CadObjectDescriptor.fromFirestoreMap(it) } }
+                ?: emptyList()
+            return ParametricFeatureSpec(
+                featureId = (raw["featureId"] as? String).orEmpty().ifBlank { "feat_${System.nanoTime()}" },
+                opKind = opKind,
+                operationName = (raw["operationName"] as? String).orEmpty(),
+                paramA = (raw["paramA"] as? Number)?.toFloat() ?: 0f,
+                paramB = (raw["paramB"] as? Number)?.toFloat() ?: 0f,
+                paramC = (raw["paramC"] as? Number)?.toFloat() ?: 0f,
+                count = (raw["count"] as? Number)?.toInt() ?: 1,
+                axis = (raw["axis"] as? String).orEmpty().ifBlank { "X" },
+                suppressed = raw["suppressed"] as? Boolean ?: false,
+                sourceOperands = rawOps,
+            )
+        }
+    }
+}
+
+data class CloudSyncConflict(
+    val remoteRevision: String,
+    val remoteProject: CadProject,
+    val remoteObjects: List<CadObjectDescriptor>,
+    val addedInCloud: List<CadObjectDescriptor>,
+    val modifiedInBoth: List<CadObjectDescriptor>,
+    val removedInCloud: List<CadObjectDescriptor>,
+) {
+    val totalChanges: Int
+        get() = addedInCloud.size + modifiedInBoth.size + removedInCloud.size
+}
+
 data class CadObjectDescriptor(
     val objId: String = "",
     val name: String = "Solid",
@@ -262,6 +394,8 @@ data class CadObjectDescriptor(
     val holeLoops: List<List<Float>> = emptyList(),
     val bakedVertices: List<Float> = emptyList(),
     val bakedIndices: List<Int> = emptyList(),
+    val sketchConstraints: List<SketchConstraint> = emptyList(),
+    val parametricSpec: ParametricFeatureSpec? = null,
 ) {
     val continuityGrade: ContinuityGrade?
         get() = when {
@@ -329,6 +463,12 @@ data class CadObjectDescriptor(
             map["bakedVertices"] = bakedVertices.map { it.toDouble() }
             map["bakedIndices"] = bakedIndices.map { it.toLong() }
         }
+        if (sketchConstraints.isNotEmpty()) {
+            map["sketchConstraints"] = sketchConstraints.map { it.toFirestoreMap() }
+        }
+        if (parametricSpec != null) {
+            map["parametricSpec"] = parametricSpec.toFirestoreMap()
+        }
         return map
     }
 
@@ -355,6 +495,10 @@ data class CadObjectDescriptor(
             val rawBakedIdx = (raw["bakedIndices"] as? List<*>)
                 ?.mapNotNull { (it as? Number)?.toInt() }
                 ?: emptyList()
+            val rawConstraints = (raw["sketchConstraints"] as? List<*>)
+                ?.mapNotNull { SketchConstraint.fromFirestoreMap(it as? Map<*, *>) }
+                ?: emptyList()
+            val parsedParametricSpec = ParametricFeatureSpec.fromFirestoreMap(raw["parametricSpec"] as? Map<*, *>)
 
             return CadObjectDescriptor(
                 objId = (raw["objId"] as? String).orEmpty().ifBlank { "obj_${System.nanoTime()}" },
@@ -393,6 +537,8 @@ data class CadObjectDescriptor(
                 holeLoops = rawHoles,
                 bakedVertices = rawBakedVerts,
                 bakedIndices = rawBakedIdx,
+                sketchConstraints = rawConstraints,
+                parametricSpec = parsedParametricSpec,
             )
         }
     }

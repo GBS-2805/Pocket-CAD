@@ -2,34 +2,56 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Bold Dark-First CAD Studio Palette (Plasticity-inspired)
-val StudioObsidian = Color(0xFF0B0D12)
-val StudioCarbon = Color(0xFF141821)
-val StudioElevated = Color(0xFF1B202C)
-val StudioSurfaceBright = Color(0xFF242B3A)
-val StudioOutline = Color(0xFF2B3447)
-val StudioOutlineSubtle = Color(0xFF1E2534)
+// Tactile Warm-Mineral Industrial Hardware Palette (Formia CAD)
+val HardwareField = Color(0xFFD4D3CE)        // Matte mineral stone canvas
+val HardwareShell = Color(0xFFEAE8E1)        // Translucent frosted sand shell
+val HardwareWell = Color(0xFFDCDBD3)         // Recessed circular/pill well
+val HardwareCard = Color(0xFFF3F1EA)         // Warm cream drafting plate
+val HardwareOutline = Color(0xFF1E2024)      // Crisp drafting ink border
+val HardwareHairline = Color(0xFFB5B2A8)     // Subtle panel divider
 
-val ElectricCyan = Color(0xFF22D3EE)
-val ElectricCyanDark = Color(0xFF0891B2)
-val ElectricCyanContainer = Color(0xFF0E3A47)
-val ElectricCyanOnContainer = Color(0xFFA5F3FC)
+val InkPrimary = Color(0xFF151619)           // Primary technical ink
+val InkSecondary = Color(0xFF4F5158)         // Secondary ink
+val InkMuted = Color(0xFF74767E)             // Muted telemetry ink
 
-val PrecisionAmber = Color(0xFFF59E0B)
-val PrecisionAmberContainer = Color(0xFF3F2A08)
-val PrecisionAmberOnContainer = Color(0xFFFDE68A)
+// Hardware Signal LEDs & Drafting Accents
+val SignalLime = Color(0xFFD6F345)           // Active LED / Viewfinder crosshair
+val SignalLimeDeep = Color(0xFF5A7300)       // High-contrast lime text on stone
+val SignalCoral = Color(0xFFE96245)          // Coral hardware pill / warning LED
+val SignalCoralContainer = Color(0xFFFADAD2)
+val BlueprintPeriwinkle = Color(0xFF5D57D6)  // Geometric technical accent
+val BlueprintLavender = Color(0xFFBEB4FC)
+val BlueprintTeal = Color(0xFF0E7490)        // High-contrast CAD teal ink on stone
+val BlueprintAmber = Color(0xFFB45309)       // Precision ochre/amber on stone
 
-val CurveViolet = Color(0xFFA78BFA)
-val CurveVioletContainer = Color(0xFF2E1E59)
-val CurveVioletOnContainer = Color(0xFFDDD6FE)
+// Legacy-compatible aliases mapped to warm industrial palette
+val StudioObsidian = HardwareField
+val StudioCarbon = HardwareShell
+val StudioElevated = HardwareCard
+val StudioSurfaceBright = Color(0xFFF9F8F3)
+val StudioOutline = HardwareHairline
+val StudioOutlineSubtle = Color(0xFFC8C5BC)
 
-val StudioTextPrimary = Color(0xFFF1F5F9)
-val StudioTextSecondary = Color(0xFF94A3B8)
-val StudioTextMuted = Color(0xFF64748B)
+val ElectricCyan = BlueprintTeal
+val ElectricCyanDark = Color(0xFF155E75)
+val ElectricCyanContainer = Color(0xFFD2ECF2)
+val ElectricCyanOnContainer = InkPrimary
 
-// CAD Axes & Semantic Colors
-val AxisRed = Color(0xFFEF4444)
-val AxisGreen = Color(0xFF22C55E)
-val AxisBlue = Color(0xFF3B82F6)
-val ErrorContainerDark = Color(0xFF450A0A)
-val OnErrorContainerDark = Color(0xFFFCA5A5)
+val PrecisionAmber = BlueprintAmber
+val PrecisionAmberContainer = Color(0xFFF7E5C8)
+val PrecisionAmberOnContainer = InkPrimary
+
+val CurveViolet = BlueprintPeriwinkle
+val CurveVioletContainer = Color(0xFFE5E1FC)
+val CurveVioletOnContainer = InkPrimary
+
+val StudioTextPrimary = InkPrimary
+val StudioTextSecondary = InkSecondary
+val StudioTextMuted = InkMuted
+
+// CAD Axes & Semantic Colors (Crisp against #D4D3CE matte mineral backdrop)
+val AxisRed = Color(0xFFD93829)
+val AxisGreen = Color(0xFF1E8E3E)
+val AxisBlue = Color(0xFF2563EB)
+val ErrorContainerLight = Color(0xFFFADCD7)
+val OnErrorContainerLight = Color(0xFF6B140C)

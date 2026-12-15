@@ -4,7 +4,6 @@ import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -26,10 +25,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -37,17 +35,15 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -55,12 +51,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.onSizeChanged
@@ -73,57 +69,56 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.cad.BooleanOperation
 import com.example.cad.CadGizmo
 import com.example.cad.CadViewportRenderer.renderScene
 import com.example.cad.CameraPreset
 import com.example.cad.ExportFormat
 import com.example.cad.GizmoHandle
 import com.example.cad.SceneHierarchy
-import com.example.cad.SnapKind
 import com.example.cad.Vec3
 import com.example.data.CadKind
-import com.example.ui.theme.AxisBlue
-import com.example.ui.theme.AxisGreen
 import com.example.ui.theme.AxisRed
-import com.example.ui.theme.ElectricCyan
-import com.example.ui.theme.PrecisionAmber
-import com.example.ui.theme.StudioCarbon
-import com.example.ui.theme.StudioElevated
-import com.example.ui.theme.StudioObsidian
-import com.example.ui.theme.StudioOutline
-import com.example.ui.theme.StudioTextSecondary
+import com.example.ui.theme.HardwareCard
+import com.example.ui.theme.HardwareField
+import com.example.ui.theme.HardwareHairline
+import com.example.ui.theme.HardwareOutline
+import com.example.ui.theme.HardwareShell
+import com.example.ui.theme.InkPrimary
+import com.example.ui.theme.InkSecondary
+import com.example.ui.theme.SignalLime
+import com.example.viewmodel.CadEditorUiState
 import com.example.viewmodel.CadEditorViewModel
 import com.example.viewmodel.CadTool
+import com.example.viewmodel.ProjectsViewModel
 import com.example.viewmodel.TransformAxis
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import java.io.File
 import kotlin.math.abs
 
 @Composable
 fun CadViewportScreen(
     viewModel: CadEditorViewModel,
-    onNavigateBack: () -> Unit,
+    projectsViewModel: ProjectsViewModel,
+    activeProjectId: String,
+    isCloudMode: Boolean,
+    userLabel: String,
+    onSelectProject: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val currentState by rememberUpdatedState(uiState)
     val currentDensity by rememberUpdatedState(LocalDensity.current.density)
 
-    val gestureScope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
-    val snackbarHostState = remember { SnackbarHostState() }
-    var outlinerOpen by remember { mutableStateOf(false) }
-    var radialMenuOpen by remember { mutableStateOf(false) }
-    var holdRingVisible by remember { mutableStateOf(false) }
-    var holdRingAnchor by remember { mutableStateOf(Offset.Zero) }
+    var activeDeckTab by remember { mutableStateOf(WorkbenchDeckTab.TOOLS) }
+    var leftWideTab by remember { mutableStateOf(WorkbenchDeckTab.TOOLS) }
+    var rightWideTab by remember { mutableStateOf(WorkbenchDeckTab.TREE) }
+    var studioSubTab by remember { mutableStateOf(StudioSubTab.SCENES) }
+
     var lastViewportTapPos by remember { mutableStateOf<Offset?>(null) }
     var lastViewportTapTimeMs by remember { mutableStateOf(0L) }
     var showRenameProject by remember { mutableStateOf(false) }
-    var showExportDialog by remember { mutableStateOf(false) }
-    var showMatcapGallery by remember { mutableStateOf(false) }
+    var lastStylusEventMs by remember { mutableStateOf(0L) }
     var numericRequest by remember { mutableStateOf<NumericEditRequest?>(null) }
     var pendingExportFormat by remember { mutableStateOf<ExportFormat?>(null) }
     var shaderError by remember { mutableStateOf<String?>(null) }
@@ -133,11 +128,13 @@ fun CadViewportScreen(
     var dragSketchEnd by remember { mutableStateOf<Vec3?>(null) }
     val textMeasurer = rememberTextMeasurer()
 
-    val handleBack = {
-        viewModel.saveNow()
-        onNavigateBack()
+    BackHandler(enabled = showRenameProject || numericRequest != null || activeDeckTab != WorkbenchDeckTab.TOOLS) {
+        when {
+            numericRequest != null -> numericRequest = null
+            showRenameProject -> showRenameProject = false
+            activeDeckTab != WorkbenchDeckTab.TOOLS -> activeDeckTab = WorkbenchDeckTab.TOOLS
+        }
     }
-    BackHandler(onBack = handleBack)
 
     LaunchedEffect(context) {
         viewModel.attachContextForKernel(context)
@@ -148,8 +145,8 @@ fun CadViewportScreen(
     }
 
     LaunchedEffect(uiState.toastMessage) {
-        uiState.toastMessage?.let { msg ->
-            snackbarHostState.showSnackbar(msg)
+        if (uiState.toastMessage != null) {
+            delay(2600L)
             viewModel.clearToast()
         }
     }
@@ -176,17 +173,53 @@ fun CadViewportScreen(
         }
     }
 
+    val startSaveToDevice: (ExportFormat) -> Unit = { format ->
+        pendingExportFormat = format
+        val slug = uiState.projectName.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
+            .ifBlank { "formia_model" }
+        createDocLauncher.launch("$slug.${format.extension}")
+    }
+
+    val startShareFile: (ExportFormat) -> Unit = { format ->
+        runCatching {
+            val slug = uiState.projectName.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
+                .ifBlank { "formia_model" }
+            val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
+            val exportFile = File(exportDir, "$slug.${format.extension}")
+            exportFile.writeBytes(viewModel.generateExportBytes(format))
+            val streamUri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                exportFile,
+            )
+            val mimeType = when (format) {
+                ExportFormat.STL_BINARY, ExportFormat.STL_ASCII -> "model/stl"
+                ExportFormat.OBJ -> "text/plain"
+                ExportFormat.THREE_MF -> "application/vnd.ms-package.3dmanufacturing-3dmodel+xml"
+                ExportFormat.GLB -> "model/gltf-binary"
+            }
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = mimeType
+                putExtra(Intent.EXTRA_SUBJECT, "${uiState.projectName}.${format.extension}")
+                putExtra(Intent.EXTRA_STREAM, streamUri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(sendIntent, "Share ${format.label}"))
+        }.onFailure { err ->
+            viewModel.showMessage("Share failed: ${err.localizedMessage ?: "Unable to prepare export"}")
+        }
+    }
+
     val modalOpen = showRenameProject ||
-        showExportDialog ||
-        showMatcapGallery ||
-        uiState.showOnboarding ||
+        uiState.cloudConflict != null ||
         numericRequest != null ||
         uiState.activeTool == CadTool.SKETCH_TEXT
 
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(StudioObsidian)
+            .background(HardwareField)
+            .windowInsetsPadding(WindowInsets.safeDrawing)
             .focusRequester(focusRequester)
             .focusable()
             .onPreviewKeyEvent { keyEvent ->
@@ -210,10 +243,14 @@ fun CadViewportScreen(
                     }
                     Key.M -> {
                         viewModel.setActiveTool(CadTool.MEASURE)
+                        activeDeckTab = WorkbenchDeckTab.TOOLS
+                        leftWideTab = WorkbenchDeckTab.TOOLS
                         true
                     }
                     Key.X -> {
                         viewModel.setActiveTool(CadTool.EXTRUDE)
+                        activeDeckTab = WorkbenchDeckTab.TOOLS
+                        leftWideTab = WorkbenchDeckTab.TOOLS
                         true
                     }
                     Key.V -> {
@@ -229,12 +266,15 @@ fun CadViewportScreen(
                         true
                     }
                     Key.Tab -> {
-                        outlinerOpen = !outlinerOpen
+                        activeDeckTab = if (activeDeckTab == WorkbenchDeckTab.TREE) {
+                            WorkbenchDeckTab.TOOLS
+                        } else {
+                            WorkbenchDeckTab.TREE
+                        }
+                        rightWideTab = WorkbenchDeckTab.TREE
                         true
                     }
                     Key.Escape -> {
-                        holdRingVisible = false
-                        radialMenuOpen = false
                         viewModel.cancelPendingBoolean()
                         viewModel.setActiveTool(CadTool.SELECT)
                         true
@@ -243,33 +283,71 @@ fun CadViewportScreen(
                 }
             },
     ) {
-        val isWideScreen = maxWidth >= 840.dp
+        val isWideScreen = maxWidth >= 720.dp
 
         if (uiState.isLoading) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = ElectricCyan)
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(HardwareField),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = HardwareCard,
+                    border = BorderStroke(1.dp, HardwareOutline),
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 18.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            color = InkPrimary,
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.size(24.dp),
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = "LOADING SCENE…",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = InkSecondary,
+                        )
+                    }
+                }
             }
             return@BoxWithConstraints
         }
 
         if (uiState.loadError != null) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(HardwareField),
+            ) {
                 Surface(
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.errorContainer,
+                    border = BorderStroke(1.dp, HardwareOutline),
                     modifier = Modifier.padding(24.dp),
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.padding(20.dp),
                     ) {
                         Text(
                             text = uiState.loadError.orEmpty(),
                             color = MaterialTheme.colorScheme.onErrorContainer,
+                            style = MaterialTheme.typography.bodyMedium,
                         )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Button(onClick = onNavigateBack) {
-                            Text("Back to Hub")
+                        Button(
+                            onClick = { projectsViewModel.createStarterProject(onSelectProject) },
+                            colors = ButtonDefaults.buttonColors(containerColor = SignalLime, contentColor = InkPrimary),
+                            border = BorderStroke(1.dp, HardwareOutline),
+                        ) {
+                            Text("Create Fresh Scene", fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -277,13 +355,191 @@ fun CadViewportScreen(
             return@BoxWithConstraints
         }
 
-        Row(modifier = Modifier.fillMaxSize()) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight(),
-            ) {
-                // Hardware-accelerated OpenGL ES 3.0 CAD Viewport
+        val totalTris = remember(uiState.meshes) {
+            uiState.meshes.values.sumOf { it.triangles.size }
+        }
+
+        val openScenesTab: () -> Unit = {
+            studioSubTab = StudioSubTab.SCENES
+            activeDeckTab = WorkbenchDeckTab.STUDIO
+            rightWideTab = WorkbenchDeckTab.STUDIO
+        }
+
+        val openGuideTab: () -> Unit = {
+            studioSubTab = StudioSubTab.GUIDE
+            activeDeckTab = WorkbenchDeckTab.STUDIO
+            rightWideTab = WorkbenchDeckTab.STUDIO
+        }
+
+        val openModifiersTab: () -> Unit = {
+            activeDeckTab = WorkbenchDeckTab.MODS
+            rightWideTab = WorkbenchDeckTab.MODS
+        }
+
+        val jumpToTool: (CadTool) -> Unit = { tool ->
+            viewModel.setActiveTool(tool)
+            if (tool.isSketchTool || tool == CadTool.SKETCH_TEXT) {
+                activeDeckTab = WorkbenchDeckTab.ADD
+                leftWideTab = WorkbenchDeckTab.ADD
+            } else {
+                activeDeckTab = WorkbenchDeckTab.TOOLS
+                leftWideTab = WorkbenchDeckTab.TOOLS
+            }
+        }
+
+        val renderToolsDeck: @Composable () -> Unit = {
+            ToolsDeckContent(
+                uiState = uiState,
+                showToolGrid = true,
+                onSelectTool = viewModel::setActiveTool,
+                onSelectAxis = viewModel::setActiveAxis,
+                onSelectMoveSnap = viewModel::setMoveSnapMm,
+                onSelectRotateSnap = viewModel::setRotateSnapDeg,
+                onSelectScaleSnap = viewModel::setScaleSnapStep,
+                onToggleGridSnap = viewModel::toggleGridSnap,
+                onToggleVertexSnap = viewModel::toggleVertexSnap,
+                onToggleAxisSnap = viewModel::toggleAxisSnap,
+                onToggleMultiSelect = viewModel::toggleMultiSelectMode,
+                onSwapBooleanOrder = viewModel::swapBooleanOrder,
+                onTriggerBoolean = viewModel::triggerBoolean,
+                onCancelBoolean = viewModel::cancelPendingBoolean,
+                onExtrudeChange = { dist ->
+                    viewModel.updateSelectedWithLivePreview(liveInteractive = true) { obj ->
+                        if (obj.kind.isSketchKind) obj.copy(extrudeHeight = dist)
+                        else obj.copy(height = dist.coerceAtLeast(0.2f))
+                    }
+                },
+                onFilletChange = { r ->
+                    viewModel.updateSelectedWithLivePreview(liveInteractive = true) { obj ->
+                        obj.copy(filletRadius = r, chamferAmount = 0f)
+                    }
+                },
+                onChamferChange = { c ->
+                    viewModel.updateSelectedWithLivePreview(liveInteractive = true) { obj ->
+                        obj.copy(chamferAmount = c, filletRadius = 0f)
+                    }
+                },
+                onBeginSliderEdit = viewModel::captureUndoForSlider,
+                onCommitSliderEdit = viewModel::finalizeInteractiveDiagnostics,
+                onResetEdgeBevel = viewModel::resetEdgeBevel,
+                supportsEdgeBevel = viewModel::supportsEdgeBevel,
+                maxBevelFor = viewModel::maxBevelFor,
+                onSelectMeasureMode = viewModel::setMeasureTargetMode,
+                onClearMeasurements = viewModel::clearMeasurements,
+                onRequestNumericInput = { req ->
+                    val tool = uiState.activeTool
+                    val axis = uiState.activeAxis
+                    if (tool == CadTool.MOVE || tool == CadTool.ROTATE || tool == CadTool.SCALE) {
+                        numericRequest = req.copy(
+                            onConfirm = { newVal -> viewModel.applyNumericTransform(axis, newVal) }
+                        )
+                    } else {
+                        numericRequest = req
+                    }
+                },
+                onRevolve = viewModel::revolveSelected,
+                onLoft = viewModel::loftSelectedSketches,
+                onSweep = viewModel::sweepSelected,
+                onToggleSection = viewModel::toggleSectionView,
+                onSelectSectionAxis = viewModel::setSectionAxis,
+                onSectionOffsetChange = viewModel::setSectionOffsetMm,
+                onApplySketchBoolean2D = viewModel::applySketchBoolean2D,
+                onOpenModifiersTab = openModifiersTab,
+                onAddSketchConstraint = viewModel::addSketchConstraint,
+                onRemoveSketchConstraint = viewModel::removeSketchConstraint,
+                onClearSketchConstraints = viewModel::clearSketchConstraints,
+            )
+        }
+
+        val renderAddDeck: @Composable () -> Unit = {
+            AddDeckContent(
+                uiState = uiState,
+                onSpawnPrimitive = viewModel::spawnPrimitive,
+                onSelectTool = viewModel::setActiveTool,
+                onSelectSketchPlane = viewModel::setSketchPlane,
+                onAlignSketchView = viewModel::alignCameraToSketchPlane,
+                onClearFacePlane = viewModel::clearCustomSketchPlaneFrame,
+                onSelectMoveSnap = viewModel::setMoveSnapMm,
+                onFinishSketch = viewModel::finishActiveSketch,
+                onClearSketch = viewModel::clearDraftSketch,
+                onCreateTextSketch = viewModel::createTextSketch,
+            )
+        }
+
+        val renderTreeDeck: @Composable (Int) -> Unit = { rows ->
+            OutlinerDeckContent(
+                objects = uiState.objects,
+                selectedIds = uiState.selectedIds,
+                multiSelectMode = uiState.multiSelectMode,
+                onToggleMultiSelect = viewModel::toggleMultiSelectMode,
+                onSelectObject = viewModel::selectFromOutliner,
+                onToggleVisibility = viewModel::toggleObjectVisibility,
+                onToggleLock = viewModel::toggleObjectLock,
+                onRenameObject = viewModel::renameObject,
+                onDuplicateSelected = viewModel::duplicateSelected,
+                onDeleteObject = viewModel::deleteObject,
+                onColorChange = viewModel::setObjectColor,
+                onCreateGroup = { viewModel.createGroup(groupSelected = true) },
+                onSpawnLight = viewModel::spawnLight,
+                onToggleGroupExpanded = viewModel::toggleGroupExpanded,
+                onMoveToGroup = viewModel::moveObjectToGroup,
+                onLightIntensityChange = { lightId, intensity ->
+                    viewModel.updateSelectedWithLivePreview(liveInteractive = true) { obj ->
+                        if (obj.objId == lightId) obj.copy(lightIntensity = intensity) else obj
+                    }
+                },
+                onBeginLightSliderEdit = viewModel::captureUndoForSlider,
+                onCommitLightSliderEdit = viewModel::finalizeInteractiveDiagnostics,
+                rowsPerPage = rows,
+            )
+        }
+
+        val renderModsDeck: @Composable () -> Unit = {
+            ModifiersDeckContent(
+                selected = uiState.primarySelected,
+                selectedSolidCount = uiState.selectedSolidIds.size,
+                onMirror = viewModel::applyMirrorModifier,
+                onLinearPattern = viewModel::applyLinearPatternModifier,
+                onCircularPattern = viewModel::applyCircularPatternModifier,
+                onHollowShell = viewModel::applyHollowShellModifier,
+                onPlanarSplit = viewModel::applyPlanarSplitModifier,
+                onSmoothRefine = viewModel::applySmoothRefineModifier,
+                onConvexHull = viewModel::applyConvexHullModifier,
+                onRecomputeParametric = viewModel::recomputeParametricFeature,
+                onToggleSuppressed = viewModel::toggleParametricSuppressed,
+                onUnpackOperands = viewModel::unpackParametricOperands,
+            )
+        }
+
+        val renderStyleDeck: @Composable () -> Unit = {
+            StyleDeckContent(
+                selectedPreset = uiState.matcapPreset,
+                shadingMode = uiState.shadingMode,
+                onSelectShadingMode = viewModel::setShadingMode,
+                onSelectPreset = viewModel::setMatcapPreset,
+            )
+        }
+
+        val renderStudioDeck: @Composable () -> Unit = {
+            StudioDeckContent(
+                subTab = studioSubTab,
+                onSelectSubTab = { studioSubTab = it },
+                projectsViewModel = projectsViewModel,
+                activeProjectId = activeProjectId,
+                activeProjectName = uiState.projectName,
+                triangleCount = totalTris,
+                diagnostics = uiState.sceneDiagnostics,
+                isCloudMode = isCloudMode,
+                userLabel = userLabel,
+                onSelectProject = onSelectProject,
+                onSaveToDevice = startSaveToDevice,
+                onShareFile = startShareFile,
+                onJumpToTool = jumpToTool,
+            )
+        }
+
+        val renderViewfinderPane: @Composable (Modifier) -> Unit = { paneModifier ->
+            Box(modifier = paneModifier) {
                 CadGlViewport(
                     camera = uiState.camera,
                     objects = uiState.objects,
@@ -298,7 +554,6 @@ fun CadViewportScreen(
                     modifier = Modifier.fillMaxSize(),
                 )
 
-                // Transparent CAD Vector Overlay Canvas (Grid, Sketches, Gizmos, Section Hatching, Measurements)
                 Canvas(
                     modifier = Modifier
                         .fillMaxSize()
@@ -306,24 +561,27 @@ fun CadViewportScreen(
                         .pointerInput(Unit) {
                             awaitEachGesture {
                                 val firstDown = awaitFirstDown(requireUnconsumed = false)
+                                val nowMsAtDown = System.currentTimeMillis()
+                                if (firstDown.type == PointerType.Stylus) {
+                                    lastStylusEventMs = nowMsAtDown
+                                    viewModel.updateStylusState(true, firstDown.pressure)
+                                } else if (firstDown.type == PointerType.Touch && (nowMsAtDown - lastStylusEventMs) < 350L) {
+                                    while (true) {
+                                        val palmEvent = awaitPointerEvent()
+                                        if (palmEvent.changes.none { it.pressed }) break
+                                        palmEvent.changes.forEach { it.consume() }
+                                    }
+                                    return@awaitEachGesture
+                                }
+
                                 val downPos = firstDown.position
                                 var totalDrag = 0f
                                 var multiTouchActive = false
                                 var gizmoDragStarted = false
                                 var bevelDragStarted = false
-                                var holdTriggered = false
                                 val toolAtDown = currentState.activeTool
                                 val w = viewportSize.width.toFloat()
                                 val h = viewportSize.height.toFloat()
-
-                                val holdJob: Job = gestureScope.launch {
-                                    delay(450L)
-                                    if (!multiTouchActive && totalDrag <= 7f) {
-                                        holdTriggered = true
-                                        holdRingAnchor = downPos
-                                        holdRingVisible = true
-                                    }
-                                }
 
                                 val selectedAtDown = currentState.primarySelected
                                 val byIdAtDown = currentState.objects.associateBy { it.objId }
@@ -403,17 +661,17 @@ fun CadViewportScreen(
 
                                 while (true) {
                                     val event = awaitPointerEvent()
-                                    val pressedCount = event.changes.count { it.pressed }
-                                    if (pressedCount == 0) break
+                                    val pressedChanges = event.changes.filter { it.pressed }
+                                    if (pressedChanges.isEmpty()) break
 
-                                    if (holdTriggered) {
-                                        event.changes.forEach { it.consume() }
-                                        continue
+                                    val stylusChange = pressedChanges.firstOrNull { it.type == PointerType.Stylus }
+                                    if (stylusChange != null) {
+                                        lastStylusEventMs = System.currentTimeMillis()
+                                        viewModel.updateStylusState(true, stylusChange.pressure)
                                     }
 
-                                    if (pressedCount >= 2) {
+                                    if (pressedChanges.size >= 2 && stylusChange == null) {
                                         multiTouchActive = true
-                                        holdJob.cancel()
                                         if (gizmoDragStarted) {
                                             viewModel.endGizmoDrag()
                                             gizmoDragStarted = false
@@ -434,12 +692,9 @@ fun CadViewportScreen(
                                         }
                                         event.changes.forEach { if (it.positionChanged()) it.consume() }
                                     } else if (!multiTouchActive) {
-                                        val change = event.changes.first()
+                                        val change = stylusChange ?: pressedChanges.first()
                                         val delta = change.position - change.previousPosition
                                         totalDrag += delta.getDistance()
-                                        if (totalDrag > 7f) {
-                                            holdJob.cancel()
-                                        }
                                         if (delta != Offset.Zero) {
                                             change.consume()
                                         }
@@ -497,14 +752,11 @@ fun CadViewportScreen(
                                     }
                                 }
 
-                                holdJob.cancel()
-
-                                // Gesture ended
                                 if (gizmoDragStarted) {
                                     viewModel.endGizmoDrag()
                                 } else if (bevelDragStarted) {
                                     viewModel.endEdgeBevelDrag()
-                                } else if (!holdTriggered && !multiTouchActive) {
+                                } else if (!multiTouchActive) {
                                     if ((toolAtDown == CadTool.SKETCH_RECT || toolAtDown == CadTool.SKETCH_CIRCLE) &&
                                         dragSketchStart != null && dragSketchEnd != null && totalDrag > 14f
                                     ) {
@@ -601,323 +853,213 @@ fun CadViewportScreen(
                     )
                 }
 
-                // Floating Safe-Area HUD Overlay
-                Box(
+                shaderError?.let { glErr ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        border = BorderStroke(1.dp, AxisRed),
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(horizontal = 24.dp)
+                            .testTag("gl_shader_error_card"),
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(16.dp),
+                        ) {
+                            Text(
+                                text = "3D Shader Initialization Error",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = glErr,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                            TextButton(onClick = { shaderError = null }) {
+                                Text("Dismiss", color = MaterialTheme.colorScheme.onErrorContainer)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (isWideScreen) {
+            // Landscape / Tablet: 3-column hardware studio (zero overlap, zero scroll)
+            Row(modifier = Modifier.fillMaxSize()) {
+                Surface(
+                    color = HardwareShell,
                     modifier = Modifier
-                        .fillMaxSize()
-                        .windowInsetsPadding(WindowInsets.safeDrawing)
-                        .padding(12.dp),
+                        .width(276.dp)
+                        .fillMaxHeight(),
                 ) {
-                    ViewportTopBar(
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(8.dp),
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            HardwareSegmentChip(
+                                label = "TOOLS",
+                                selected = leftWideTab == WorkbenchDeckTab.TOOLS,
+                                activeFill = SignalLime,
+                                onClick = { leftWideTab = WorkbenchDeckTab.TOOLS },
+                                modifier = Modifier.weight(1f),
+                            )
+                            HardwareSegmentChip(
+                                label = "ADD",
+                                selected = leftWideTab == WorkbenchDeckTab.ADD,
+                                activeFill = SignalLime,
+                                onClick = { leftWideTab = WorkbenchDeckTab.ADD },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            if (leftWideTab == WorkbenchDeckTab.ADD) renderAddDeck() else renderToolsDeck()
+                        }
+                    }
+                }
+
+                VerticalDivider(thickness = 1.dp, color = HardwareHairline)
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                ) {
+                    WorkbenchTopBar(
                         projectName = uiState.projectName,
                         canUndo = uiState.canUndo,
                         canRedo = uiState.canRedo,
                         syncStatus = uiState.syncStatus,
-                        shadingMode = uiState.shadingMode,
-                        matcapPreset = uiState.matcapPreset,
-                        gridSnap = uiState.gridSnap,
-                        moveSnapMm = uiState.moveSnapMm,
-                        vertexSnap = uiState.vertexSnap,
-                        axisSnapEnabled = uiState.axisSnapEnabled,
-                        sectionEnabled = uiState.sectionEnabled,
-                        onBack = handleBack,
                         onRenameClick = { showRenameProject = true },
+                        onOpenScenesTab = openScenesTab,
                         onUndo = viewModel::undo,
                         onRedo = viewModel::redo,
                         onSaveNow = { viewModel.saveNow(showToast = true) },
-                        onSelectShadingMode = viewModel::setShadingMode,
-                        onOpenMatcapGallery = { showMatcapGallery = true },
-                        onToggleGridSnap = viewModel::toggleGridSnap,
-                        onToggleVertexSnap = viewModel::toggleVertexSnap,
-                        onToggleAxisSnap = viewModel::toggleAxisSnap,
-                        onToggleSection = viewModel::toggleSectionView,
-                        onOpenOnboarding = { viewModel.showOnboardingCoach(true) },
-                        onExportClick = { showExportDialog = true },
-                        onToggleOutliner = { outlinerOpen = !outlinerOpen },
-                        modifier = Modifier.align(Alignment.TopCenter),
+                        onOpenGuide = openGuideTab,
                     )
-
-                    ViewCubeOverlay(
-                        camera = uiState.camera,
+                    renderViewfinderPane(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                    )
+                    ViewportTelemetryStrip(
+                        uiState = uiState,
                         onPreset = viewModel::applyCameraPreset,
                         onToggleProjection = viewModel::toggleProjection,
                         onFrameSelection = viewModel::frameSelection,
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = 104.dp),
                     )
+                }
 
-                    val deltaLabel = uiState.gizmoDeltaLabel
-                    val activeSnap = uiState.snapIndicator
-                    if (deltaLabel != null) {
-                        val snapBadgeColor = when {
-                            activeSnap?.kind == SnapKind.VERTEX -> PrecisionAmber
-                            activeSnap?.axis == TransformAxis.X -> AxisRed
-                            activeSnap?.axis == TransformAxis.Y -> AxisGreen
-                            activeSnap?.axis == TransformAxis.Z -> AxisBlue
-                            else -> ElectricCyan
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = StudioCarbon.copy(alpha = 0.94f),
-                            border = BorderStroke(1.dp, PrecisionAmber.copy(alpha = 0.85f)),
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .padding(top = 104.dp)
-                                .testTag("gizmo_delta_hud"),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                            ) {
-                                Text(
-                                    text = deltaLabel,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = PrecisionAmber,
-                                )
-                                if (activeSnap != null) {
-                                    Text(
-                                        text = activeSnap.label,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = snapBadgeColor,
-                                    )
-                                } else if (uiState.gridSnap) {
-                                    Text(
-                                        text = "GRID",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = ElectricCyan,
-                                    )
-                                }
-                            }
-                        }
-                    }
+                VerticalDivider(thickness = 1.dp, color = HardwareHairline)
 
+                Surface(
+                    color = HardwareShell,
+                    modifier = Modifier
+                        .width(288.dp)
+                        .fillMaxHeight(),
+                ) {
                     Column(
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.align(Alignment.BottomCenter),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(8.dp),
                     ) {
-                        BooleanQuickDock(
-                            selectedSolidCount = uiState.selectedSolidIds.size,
-                            multiSelectMode = uiState.multiSelectMode,
-                            pendingOp = uiState.pendingBooleanOp,
-                            isRunning = uiState.isBooleanRunning,
-                            onToggleMultiSelect = viewModel::toggleMultiSelectMode,
-                            onSwapOrder = viewModel::swapBooleanOrder,
-                            onTriggerBoolean = viewModel::triggerBoolean,
-                            onCancelPending = viewModel::cancelPendingBoolean,
-                            modifier = Modifier.align(Alignment.Start),
-                        )
-
-                        ToolParameterBar(
-                            uiState = uiState,
-                            onSelectTool = viewModel::setActiveTool,
-                            onSelectAxis = viewModel::setActiveAxis,
-                            onSelectMoveSnap = viewModel::setMoveSnapMm,
-                            onSelectRotateSnap = viewModel::setRotateSnapDeg,
-                            onSelectScaleSnap = viewModel::setScaleSnapStep,
-                            onToggleGridSnap = viewModel::toggleGridSnap,
-                            onToggleVertexSnap = viewModel::toggleVertexSnap,
-                            onToggleAxisSnap = viewModel::toggleAxisSnap,
-                            onSelectSketchPlane = viewModel::setSketchPlane,
-                            onAlignSketchView = viewModel::alignCameraToSketchPlane,
-                            onFinishPolyline = viewModel::finishActiveSketch,
-                            onClearPolyline = viewModel::clearDraftSketch,
-                            onExtrudeChange = { dist ->
-                                viewModel.updateSelectedWithLivePreview(liveInteractive = true) { obj ->
-                                    if (obj.kind.isSketchKind) obj.copy(extrudeHeight = dist)
-                                    else obj.copy(height = dist.coerceAtLeast(0.2f))
-                                }
-                            },
-                            onFilletChange = { r ->
-                                viewModel.updateSelectedWithLivePreview(liveInteractive = true) { obj ->
-                                    obj.copy(filletRadius = r, chamferAmount = 0f)
-                                }
-                            },
-                            onChamferChange = { c ->
-                                viewModel.updateSelectedWithLivePreview(liveInteractive = true) { obj ->
-                                    obj.copy(chamferAmount = c, filletRadius = 0f)
-                                }
-                            },
-                            onBeginSliderEdit = viewModel::captureUndoForSlider,
-                            onCommitSliderEdit = viewModel::finalizeInteractiveDiagnostics,
-                            onResetEdgeBevel = viewModel::resetEdgeBevel,
-                            supportsEdgeBevel = viewModel::supportsEdgeBevel,
-                            maxBevelFor = viewModel::maxBevelFor,
-                            onSelectMeasureMode = viewModel::setMeasureTargetMode,
-                            onClearMeasurements = viewModel::clearMeasurements,
-                            onRequestNumericInput = { req ->
-                                // Wrap transform numeric updates directly
-                                val tool = uiState.activeTool
-                                val axis = uiState.activeAxis
-                                if (tool == CadTool.MOVE || tool == CadTool.ROTATE || tool == CadTool.SCALE) {
-                                    numericRequest = req.copy(
-                                        onConfirm = { newVal ->
-                                            viewModel.applyNumericTransform(axis, newVal)
-                                        }
-                                    )
-                                } else {
-                                    numericRequest = req
-                                }
-                            },
-                            onClearFacePlane = viewModel::clearCustomSketchPlaneFrame,
-                            onCreateTextSketch = viewModel::createTextSketch,
-                            onRevolve = viewModel::revolveSelected,
-                            onLoft = viewModel::loftSelectedSketches,
-                            onSweep = viewModel::sweepSelected,
-                            onToggleSection = viewModel::toggleSectionView,
-                            onSelectSectionAxis = viewModel::setSectionAxis,
-                            onSectionOffsetChange = viewModel::setSectionOffsetMm,
-                            onApplySketchBoolean2D = viewModel::applySketchBoolean2D,
-                        )
-
-                        BottomCommandDock(
-                            activeTool = uiState.activeTool,
-                            onSelectTool = viewModel::setActiveTool,
-                            onOpenRadialMenu = { radialMenuOpen = true },
-                        )
-                    }
-
-                    shaderError?.let { glErr ->
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.errorContainer,
-                            border = BorderStroke(1.dp, AxisRed),
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .padding(horizontal = 24.dp)
-                                .testTag("gl_shader_error_card"),
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.padding(16.dp),
-                            ) {
-                                Text(
-                                    text = "3D Shader Initialization Error",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                Text(
-                                    text = glErr,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                )
-                                TextButton(onClick = { shaderError = null }) {
-                                    Text("Dismiss", color = MaterialTheme.colorScheme.onErrorContainer)
+                            listOf(
+                                WorkbenchDeckTab.TREE,
+                                WorkbenchDeckTab.MODS,
+                                WorkbenchDeckTab.STYLE,
+                                WorkbenchDeckTab.STUDIO,
+                            ).forEach { tab ->
+                                val label = if (tab == WorkbenchDeckTab.TREE) {
+                                    "TREE(${uiState.objects.size})"
+                                } else {
+                                    tab.shortLabel
                                 }
+                                HardwareSegmentChip(
+                                    label = label,
+                                    selected = rightWideTab == tab,
+                                    activeFill = SignalLime,
+                                    tag = "wide_tab_${tab.name.lowercase()}",
+                                    onClick = { rightWideTab = tab },
+                                    modifier = Modifier.weight(1f),
+                                )
                             }
                         }
-                    }
-
-                    SnackbarHost(
-                        hostState = snackbarHostState,
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = 104.dp),
-                    )
-                }
-
-                ContextHoldRing(
-                    visible = holdRingVisible,
-                    anchorOffset = holdRingAnchor,
-                    viewportSize = viewportSize,
-                    onDismiss = { holdRingVisible = false },
-                    onExtrude = { viewModel.setActiveTool(CadTool.EXTRUDE) },
-                    onSketch = { viewModel.setActiveTool(CadTool.SKETCH_POLYLINE) },
-                    onBoolean = { op -> viewModel.triggerBoolean(op) },
-                    onClearSelection = { viewModel.selectObjectAtScreen(-1000f, -1000f, 100f, 100f) },
-                    onFrame = viewModel::frameSelection,
-                    onMeasure = { viewModel.setActiveTool(CadTool.MEASURE) },
-                    onToggleSection = viewModel::toggleSectionView,
-                )
-
-                RadialToolWheel(
-                    visible = radialMenuOpen,
-                    onDismiss = { radialMenuOpen = false },
-                    onSpawnPrimitive = viewModel::spawnPrimitive,
-                    onSelectTool = viewModel::setActiveTool,
-                )
-
-                if (!outlinerOpen) {
-                    OutlinerDockTab(
-                        objectCount = uiState.objects.size,
-                        onExpand = { outlinerOpen = true },
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .windowInsetsPadding(WindowInsets.safeDrawing)
-                            .padding(top = 208.dp, end = 12.dp),
-                    )
-                }
-
-                // Compact phone slide-over Scene Outliner
-                if (!isWideScreen) {
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = outlinerOpen,
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .windowInsetsPadding(WindowInsets.safeDrawing)
-                            .padding(top = 68.dp, bottom = 84.dp, end = 12.dp)
-                            .width(296.dp),
-                    ) {
-                        SceneOutlinerPanel(
-                            objects = uiState.objects,
-                            selectedIds = uiState.selectedIds,
-                            onSelectObject = viewModel::selectFromOutliner,
-                            onToggleVisibility = viewModel::toggleObjectVisibility,
-                            onToggleLock = viewModel::toggleObjectLock,
-                            onRenameObject = viewModel::renameObject,
-                            onDuplicateSelected = viewModel::duplicateSelected,
-                            onDeleteObject = viewModel::deleteObject,
-                            onColorChange = viewModel::setObjectColor,
-                            onCreateGroup = { viewModel.createGroup(groupSelected = true) },
-                            onSpawnLight = viewModel::spawnLight,
-                            onToggleGroupExpanded = viewModel::toggleGroupExpanded,
-                            onMoveToGroup = viewModel::moveObjectToGroup,
-                            onLightIntensityChange = { lightId, intensity ->
-                                viewModel.updateSelectedWithLivePreview(liveInteractive = true) { obj ->
-                                    if (obj.objId == lightId) obj.copy(lightIntensity = intensity) else obj
-                                }
-                            },
-                            onBeginLightSliderEdit = viewModel::captureUndoForSlider,
-                            onCommitLightSliderEdit = viewModel::finalizeInteractiveDiagnostics,
-                            onCollapsePanel = { outlinerOpen = false },
-                        )
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            when (rightWideTab) {
+                                WorkbenchDeckTab.MODS -> renderModsDeck()
+                                WorkbenchDeckTab.STYLE -> renderStyleDeck()
+                                WorkbenchDeckTab.STUDIO -> renderStudioDeck()
+                                else -> renderTreeDeck(4)
+                            }
+                        }
                     }
                 }
             }
+        } else {
+            // Portrait / Compact: TopBar -> Viewfinder -> TelemetryStrip -> Docked Deck -> BottomTabBar
+            Column(modifier = Modifier.fillMaxSize()) {
+                WorkbenchTopBar(
+                    projectName = uiState.projectName,
+                    canUndo = uiState.canUndo,
+                    canRedo = uiState.canRedo,
+                    syncStatus = uiState.syncStatus,
+                    onRenameClick = { showRenameProject = true },
+                    onOpenScenesTab = openScenesTab,
+                    onUndo = viewModel::undo,
+                    onRedo = viewModel::redo,
+                    onSaveNow = { viewModel.saveNow(showToast = true) },
+                    onOpenGuide = openGuideTab,
+                )
 
-            // Collapsible Side Rail Scene Outliner on Tablets / Foldables
-            AnimatedVisibility(visible = isWideScreen && outlinerOpen) {
-                SceneOutlinerPanel(
-                    objects = uiState.objects,
-                    selectedIds = uiState.selectedIds,
-                    onSelectObject = viewModel::selectFromOutliner,
-                    onToggleVisibility = viewModel::toggleObjectVisibility,
-                    onToggleLock = viewModel::toggleObjectLock,
-                    onRenameObject = viewModel::renameObject,
-                    onDuplicateSelected = viewModel::duplicateSelected,
-                    onDeleteObject = viewModel::deleteObject,
-                    onColorChange = viewModel::setObjectColor,
-                    onCreateGroup = { viewModel.createGroup(groupSelected = true) },
-                    onSpawnLight = viewModel::spawnLight,
-                    onToggleGroupExpanded = viewModel::toggleGroupExpanded,
-                    onMoveToGroup = viewModel::moveObjectToGroup,
-                    onLightIntensityChange = { lightId, intensity ->
-                        viewModel.updateSelectedWithLivePreview(liveInteractive = true) { obj ->
-                            if (obj.objId == lightId) obj.copy(lightIntensity = intensity) else obj
-                        }
-                    },
-                    onBeginLightSliderEdit = viewModel::captureUndoForSlider,
-                    onCommitLightSliderEdit = viewModel::finalizeInteractiveDiagnostics,
-                    onCollapsePanel = { outlinerOpen = false },
+                renderViewfinderPane(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                )
+
+                ViewportTelemetryStrip(
+                    uiState = uiState,
+                    onPreset = viewModel::applyCameraPreset,
+                    onToggleProjection = viewModel::toggleProjection,
+                    onFrameSelection = viewModel::frameSelection,
+                )
+
+                Box(
                     modifier = Modifier
-                        .width(310.dp)
-                        .windowInsetsPadding(WindowInsets.safeDrawing)
-                        .padding(top = 12.dp, bottom = 12.dp, end = 12.dp),
+                        .fillMaxWidth()
+                        .height(252.dp)
+                        .background(HardwareShell)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                ) {
+                    when (activeDeckTab) {
+                        WorkbenchDeckTab.TOOLS -> renderToolsDeck()
+                        WorkbenchDeckTab.ADD -> renderAddDeck()
+                        WorkbenchDeckTab.TREE -> renderTreeDeck(2)
+                        WorkbenchDeckTab.MODS -> renderModsDeck()
+                        WorkbenchDeckTab.STYLE -> renderStyleDeck()
+                        WorkbenchDeckTab.STUDIO -> renderStudioDeck()
+                    }
+                }
+
+                WorkbenchBottomTabBar(
+                    activeTab = activeDeckTab,
+                    objectCount = uiState.objects.size,
+                    onSelectTab = { activeDeckTab = it },
                 )
             }
         }
@@ -927,8 +1069,8 @@ fun CadViewportScreen(
         var nameInput by remember(uiState.projectName) { mutableStateOf(uiState.projectName) }
         AlertDialog(
             onDismissRequest = { showRenameProject = false },
-            containerColor = StudioElevated,
-            title = { Text("Rename Scene") },
+            containerColor = HardwareCard,
+            title = { Text("Rename Scene", color = InkPrimary) },
             text = {
                 OutlinedTextField(
                     value = nameInput,
@@ -944,11 +1086,12 @@ fun CadViewportScreen(
                         showRenameProject = false
                     },
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = ElectricCyan,
-                        contentColor = Color(0xFF041318),
+                        containerColor = SignalLime,
+                        contentColor = InkPrimary,
                     ),
+                    border = BorderStroke(1.dp, HardwareOutline),
                 ) {
-                    Text("Save")
+                    Text("Save", fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
@@ -965,145 +1108,12 @@ fun CadViewportScreen(
         )
     }
 
-    if (showExportDialog) {
-        val totalTris = remember(uiState.meshes) {
-            uiState.meshes.values.sumOf { it.triangles.size }
-        }
-        ExportSheetDialog(
-            projectName = uiState.projectName,
-            triangleCount = totalTris,
-            diagnostics = uiState.sceneDiagnostics,
-            onDismiss = { showExportDialog = false },
-            onSaveToDevice = { format ->
-                showExportDialog = false
-                pendingExportFormat = format
-                val slug = uiState.projectName.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
-                    .ifBlank { "formia_model" }
-                createDocLauncher.launch("$slug.${format.extension}")
-            },
-            onShareText = { format ->
-                showExportDialog = false
-                runCatching {
-                    val slug = uiState.projectName.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
-                        .ifBlank { "formia_model" }
-                    val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
-                    val exportFile = File(exportDir, "$slug.${format.extension}")
-                    exportFile.writeBytes(viewModel.generateExportBytes(format))
-                    val streamUri = FileProvider.getUriForFile(
-                        context,
-                        "${context.packageName}.fileprovider",
-                        exportFile,
-                    )
-                    val mimeType = when (format) {
-                        ExportFormat.STL_BINARY, ExportFormat.STL_ASCII -> "model/stl"
-                        ExportFormat.OBJ -> "text/plain"
-                    }
-                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                        type = mimeType
-                        putExtra(Intent.EXTRA_SUBJECT, "${uiState.projectName}.${format.extension}")
-                        putExtra(Intent.EXTRA_STREAM, streamUri)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                    context.startActivity(Intent.createChooser(sendIntent, "Share ${format.label}"))
-                }.onFailure { err ->
-                    viewModel.showMessage("Share failed: ${err.localizedMessage ?: "Unable to prepare export"}")
-                }
-            },
+    uiState.cloudConflict?.let { conflict ->
+        CloudConflictDialog(
+            conflict = conflict,
+            onKeepLocal = viewModel::resolveConflictKeepLocal,
+            onLoadCloud = viewModel::resolveConflictLoadCloud,
+            onMergeBoth = viewModel::resolveConflictMergeBoth,
         )
     }
-
-    if (showMatcapGallery) {
-        MatcapGalleryDialog(
-            selectedPreset = uiState.matcapPreset,
-            shadingMode = uiState.shadingMode,
-            onSelectPreset = viewModel::setMatcapPreset,
-            onDismiss = { showMatcapGallery = false },
-        )
-    }
-
-    if (uiState.showOnboarding) {
-        OnboardingCoachDialog(
-            onDismiss = { viewModel.showOnboardingCoach(false) },
-            onJumpToTool = { tool ->
-                viewModel.showOnboardingCoach(false)
-                viewModel.setActiveTool(tool)
-            },
-        )
-    }
-}
-
-@Composable
-private fun OnboardingCoachDialog(
-    onDismiss: () -> Unit,
-    onJumpToTool: (CadTool) -> Unit,
-) {
-    val steps = remember {
-        listOf(
-            Triple("1-Finger Orbit & Tap", "Drag anywhere to turntable orbit (4.6°–83.1°). Tap to select, pause & tap to cycle overlapping parts.", CadTool.SELECT),
-            Triple("Double-Tap Face Snap", "Double-tap any solid face in Select mode to lock the 2D sketch grid flush to that angled face.", CadTool.SKETCH_POLYLINE),
-            Triple("450 ms Hold Ring & 2-Finger Nav", "Press and hold 450 ms for the 9-action radial ring. Pinch to zoom and 2-finger drag to pan.", CadTool.EXTRUDE),
-            Triple("Loft, Sweep, Revolve & Section", "Build lathes, Bishop-framed rail sweeps, multi-section lofts, 45° hatched section cuts, and exact Binary STL.", CadTool.REVOLVE),
-        )
-    }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = StudioElevated,
-        title = { Text("Formia CAD Studio Guide") },
-        text = {
-            LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.height(310.dp),
-            ) {
-                items(steps) { (title, desc, tool) ->
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = StudioCarbon,
-                        border = BorderStroke(1.dp, StudioOutline),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text(
-                                    text = title,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = ElectricCyan,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                TextButton(onClick = { onJumpToTool(tool) }) {
-                                    Text("Try ${tool.label}", color = PrecisionAmber)
-                                }
-                            }
-                            Text(
-                                text = desc,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = StudioTextSecondary,
-                            )
-                        }
-                    }
-                }
-                item {
-                    Text(
-                        text = "Keyboard shortcuts: 1/3/7/0 views · X Extrude · M Measure · V Section · U/Y Undo/Redo · Tab Outliner",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = StudioTextSecondary,
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = onDismiss,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = ElectricCyan,
-                    contentColor = Color(0xFF041318),
-                ),
-            ) {
-                Text("Got it")
-            }
-        },
-    )
 }
