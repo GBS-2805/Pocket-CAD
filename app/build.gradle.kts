@@ -81,6 +81,22 @@ secrets {
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
 
+// Robolectric normally downloads its Android SDK jar from Maven Central at test runtime,
+// which makes CI depend on a live network fetch during the test task. Resolve the jar as a
+// normal Gradle dependency instead and point Robolectric at the staged local copy.
+val robolectricSdkDir = layout.buildDirectory.dir("robolectric-sdk")
+val robolectricSdk = configurations.create("robolectricSdk")
+val syncRobolectricSdk = tasks.register<Sync>("syncRobolectricSdk") {
+  description = "Stages the Robolectric Android SDK jar for offline unit test runs."
+  from(robolectricSdk)
+  into(robolectricSdkDir)
+}
+tasks.withType<Test>().configureEach {
+  dependsOn(syncRobolectricSdk)
+  systemProperty("robolectric.offline", "true")
+  systemProperty("robolectric.dependency.dir", robolectricSdkDir.get().asFile.absolutePath)
+}
+
 abstract class EnsureDebugKeystoreTask : org.gradle.api.DefaultTask() {
   @get:org.gradle.api.tasks.OutputFile
   abstract val keystoreFile: org.gradle.api.file.RegularFileProperty
@@ -183,6 +199,7 @@ dependencies {
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
   testImplementation(libs.robolectric)
+  add("robolectricSdk", libs.robolectric.android.all)
   androidTestImplementation(platform(libs.androidx.compose.bom))
   androidTestImplementation(libs.androidx.compose.ui.test.junit4)
   androidTestImplementation(libs.androidx.espresso.core)
