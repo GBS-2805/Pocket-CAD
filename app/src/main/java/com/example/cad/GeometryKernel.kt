@@ -38,9 +38,17 @@ data class KernelMeshDiagnostics(
     val boundsMaxMm: Vec3,
 )
 
+class KernelLimitException(message: String) : IllegalStateException(message)
+
+sealed interface KernelOpOutcome<out T> {
+    data class Success<T>(val value: T) : KernelOpOutcome<T>
+    data class Failure(val reason: String) : KernelOpOutcome<Nothing>
+}
+
 /**
- * CAD Geometry Kernel abstraction backed by Formia's deterministic Kotlin B-Rep/CSG
- * and tessellation engine so mobile modeling and JVM unit tests run natively without WebView/WASM.
+ * Triangle-mesh CAD Geometry Kernel abstraction backed by Manifold 3.5.5 WASM (WebView)
+ * and Formia's deterministic Kotlin BSP-CSG mesh kernel fallback so mobile modeling and
+ * JVM unit tests run natively. Solids are triangle meshes (no analytic B-Rep/NURBS/STEP).
  */
 interface GeometryKernel {
     val engineName: String

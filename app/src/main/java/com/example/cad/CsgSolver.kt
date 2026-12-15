@@ -15,8 +15,9 @@ enum class BooleanOperation(val label: String) {
 object CsgSolver {
     private const val EPSILON = 1e-4f
     private const val MAX_DEPTH = 256
-    private const val MAX_POLYGONS = 24000
-    private const val MAX_INDICES = 72000
+    const val MAX_POLYGONS = 24000
+    const val MAX_INDICES = 72000
+    const val MAX_TRIANGLES = MAX_INDICES / 3
 
     private class Plane(val normal: Vec3, val w: Float) {
         fun flip(): Plane = Plane(-normal, -w)
@@ -173,11 +174,13 @@ object CsgSolver {
             }
             val clippedFront = front?.clipPolygons(frontList, depth + 1) ?: frontList
             val clippedBack = back?.clipPolygons(backList, depth + 1) ?: emptyList()
-            return if (clippedFront.size + clippedBack.size > MAX_POLYGONS) {
-                clippedFront.take(MAX_POLYGONS)
-            } else {
-                clippedFront + clippedBack
+            val totalPolygons = clippedFront.size + clippedBack.size
+            if (totalPolygons > MAX_POLYGONS) {
+                throw KernelLimitException(
+                    "Fallback BSP Boolean exceeded the $MAX_POLYGONS-polygon limit ($totalPolygons polygons). Simplify the input meshes."
+                )
             }
+            return clippedFront + clippedBack
         }
 
         fun clipTo(bsp: BspNode) {
@@ -395,6 +398,34 @@ object CsgSolver {
             meshB.boundsMax.z + margin >= meshA.boundsMin.z
     }
 
+    fun executeWithOutcome(
+        meshA: CadMesh,
+        meshB: CadMesh,
+        operation: BooleanOperation,
+        resultId: String,
+        resultName: String,
+        colorHex: Long,
+    ): KernelOpOutcome<CadObjectDescriptor> {
+        if (meshA.triangles.isEmpty() || meshB.triangles.isEmpty()) {
+            return KernelOpOutcome.Failure("Boolean ${operation.label} requires non-empty closed meshes")
+        }
+        if ((operation == BooleanOperation.INTERSECT || operation == BooleanOperation.DIFFERENCE) &&
+            !aabbOverlaps(meshA, meshB)
+        ) {
+            return KernelOpOutcome.Failure("Solids do not overlap for Boolean ${operation.label}")
+        }
+        return try {
+            val result = execute(meshA, meshB, operation, resultId, resultName, colorHex)
+            if (result != null) {
+                KernelOpOutcome.Success(result)
+            } else {
+                KernelOpOutcome.Failure("Boolean ${operation.label} produced empty geometry — ensure solids overlap")
+            }
+        } catch (limit: KernelLimitException) {
+            KernelOpOutcome.Failure(limit.message ?: "Fallback Boolean exceeded geometry limit")
+        }
+    }
+
     fun execute(
         meshA: CadMesh,
         meshB: CadMesh,
@@ -481,12 +512,15 @@ object CsgSolver {
                 val v1 = poly.vertices[k]
                 val v2 = poly.vertices[k + 1]
                 if ((v1 - v0).cross(v2 - v0).lengthSquared() <= 1e-10f) continue
+                if (rawIndices.size + 3 > MAX_INDICES) {
+                    throw KernelLimitException(
+                        "Fallback Boolean output exceeded the $MAX_TRIANGLES-triangle ($MAX_INDICES-index) limit. Simplify the input meshes."
+                    )
+                }
                 rawIndices.add(internVertex(v0))
                 rawIndices.add(internVertex(v1))
                 rawIndices.add(internVertex(v2))
-                if (rawIndices.size >= MAX_INDICES) break
             }
-            if (rawIndices.size >= MAX_INDICES) break
         }
 
         if (rawIndices.isEmpty()) return null

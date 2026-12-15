@@ -4,6 +4,7 @@ import com.example.cad.CadKernelMath
 import com.example.cad.ExportFormat
 import com.example.cad.IndustrialModifiers
 import com.example.cad.InterchangeExporters
+import com.example.cad.KernelLimitException
 import com.example.cad.MeshBuilder
 import com.example.cad.Vec3
 import com.example.data.CadKind
@@ -30,6 +31,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.nio.ByteBuffer
@@ -176,6 +178,104 @@ class IndustrialModifiersAndExportersTest {
         val hullMesh = MeshBuilder.buildMesh(hull!!)
         assertTrue(CadKernelMath.isWatertight(hullMesh))
         assertTrue(CadKernelMath.signedVolumeMm3(hullMesh) > 16_000f)
+    }
+
+    @Test
+    fun industrialModifiers_oversizedOutputsThrowExplicitLimitErrorInsteadOfSilentTruncation() {
+        val sphere = CadObjectDescriptor(
+            objId = "sp_hi",
+            name = "Sphere",
+            kind = CadKind.SPHERE,
+            radius = 2f,
+        )
+        val sphereMesh = MeshBuilder.buildMesh(sphere) // > 500 tris, so *16 or *20 or smooth x2 easily exceeds 24,000 tris? Let's verify or use dense mesh.
+        // Build a dense 13,000-triangle mesh using mirror/pattern? Better yet, repeat triangles from a small cube!
+        val boxMesh = MeshBuilder.buildMesh(makeBoxDescriptor(w = 2f, h = 2f, d = 2f))
+        val repeatedTris = ArrayList<com.example.cad.CadTriangle>(13_000)
+        while (repeatedTris.size < 13_000) {
+            repeatedTris.addAll(boxMesh.triangles)
+        }
+        val denseMesh = com.example.cad.CadMesh(
+            triangles = repeatedTris,
+            edges = emptyList(),
+            boundsMin = boxMesh.boundsMin,
+            boundsMax = boxMesh.boundsMax,
+        )
+
+        try {
+            IndustrialModifiers.mirror(
+                mesh = denseMesh,
+                axis = "YZ",
+                keepOriginal = true,
+                resultId = "m_fail",
+                resultName = "Fail",
+                colorHex = 0xFF38BDF8L,
+            )
+            fail("Expected KernelLimitException for oversized Mirror")
+        } catch (e: KernelLimitException) {
+            assertTrue(e.message!!.contains("24000"))
+        }
+
+        try {
+            IndustrialModifiers.linearPattern(
+                mesh = denseMesh,
+                axis = "X",
+                count = 3,
+                spacingUnits = 2f,
+                resultId = "lp_fail",
+                resultName = "Fail",
+                colorHex = 0xFF38BDF8L,
+            )
+            fail("Expected KernelLimitException for oversized Linear array")
+        } catch (e: KernelLimitException) {
+            assertTrue(e.message!!.contains("24000"))
+        }
+
+        try {
+            IndustrialModifiers.circularPattern(
+                mesh = denseMesh,
+                axis = "Y",
+                count = 3,
+                totalAngleDeg = 360f,
+                resultId = "cp_fail",
+                resultName = "Fail",
+                colorHex = 0xFF38BDF8L,
+            )
+            fail("Expected KernelLimitException for oversized Circular array")
+        } catch (e: KernelLimitException) {
+            assertTrue(e.message!!.contains("24000"))
+        }
+
+        val mediumSphere = MeshBuilder.buildMesh(
+            CadObjectDescriptor(objId = "sp_med", name = "Sphere", kind = CadKind.SPHERE, radius = 2f)
+        )
+        // Smooth x2 scales triangles by 16x -> check if sphere * 16 > 24,000, otherwise smooth x2 twice or use high-res torus.
+        val torus = MeshBuilder.buildMesh(
+            CadObjectDescriptor(objId = "tor_hi", name = "Torus", kind = CadKind.TORUS, radius = 3f, height = 0.8f)
+        )
+        val multiTorus = IndustrialModifiers.linearPattern(
+            mesh = torus,
+            axis = "X",
+            count = 2,
+            spacingUnits = 4f,
+            resultId = "tor_2",
+            resultName = "Torus2",
+            colorHex = 0xFF38BDF8L,
+        )!!
+        val multiMesh = MeshBuilder.buildMesh(multiTorus)
+        try {
+            IndustrialModifiers.smoothRefine(
+                mesh = multiMesh,
+                subdivisions = 2,
+                resultId = "sm_fail",
+                resultName = "Fail",
+                colorHex = 0xFF38BDF8L,
+            )
+            fail("Expected KernelLimitException for oversized Smooth/Refine x2")
+        } catch (e: KernelLimitException) {
+            assertTrue(e.message!!.contains("24000"))
+        }
+        assertTrue(sphereMesh.triangles.isNotEmpty())
     }
 
     @Test

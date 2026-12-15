@@ -16,8 +16,17 @@ import kotlin.math.sqrt
  * Hollow Shell, Planar Split (2 watertight halves), Smooth/Refine subdivision, and 3D Convex Hull.
  */
 object IndustrialModifiers {
-    private const val MAX_OUTPUT_INDICES = 72_000
+    const val MAX_OUTPUT_TRIANGLES = 24_000
+    const val MAX_OUTPUT_INDICES = MAX_OUTPUT_TRIANGLES * 3
     private const val PLANE_EPS = 1e-4f
+
+    private fun requireWithinTriangleBudget(projectedTriangles: Long, operationLabel: String) {
+        if (projectedTriangles > MAX_OUTPUT_TRIANGLES) {
+            throw KernelLimitException(
+                "$operationLabel would produce $projectedTriangles triangles (limit $MAX_OUTPUT_TRIANGLES / $MAX_OUTPUT_INDICES indices). Reduce count or simplify the source mesh."
+            )
+        }
+    }
 
     fun mirror(
         mesh: CadMesh,
@@ -37,7 +46,10 @@ object IndustrialModifiers {
             else -> Vec3(p.x, p.y, 2f * planeOffsetUnits - p.z)
         }
 
-        val combined = ArrayList<CadTriangle>(mesh.triangles.size * if (keepOriginal) 2 else 1)
+        val projectedTris = mesh.triangles.size.toLong() * if (keepOriginal) 2L else 1L
+        requireWithinTriangleBudget(projectedTris, "Mirror")
+
+        val combined = ArrayList<CadTriangle>(projectedTris.toInt())
         if (keepOriginal) {
             combined.addAll(mesh.triangles)
         }
@@ -63,16 +75,17 @@ object IndustrialModifiers {
     ): CadObjectDescriptor? {
         if (mesh.triangles.isEmpty()) return null
         val safeCount = count.coerceIn(1, 16)
+        val projectedTris = mesh.triangles.size.toLong() * safeCount
+        requireWithinTriangleBudget(projectedTris, "Linear array (x$safeCount)")
         val dir = when (axis.uppercase()) {
             "Y" -> Vec3.UNIT_Y
             "Z" -> Vec3.UNIT_Z
             else -> Vec3.UNIT_X
         }
-        val combined = ArrayList<CadTriangle>(min(mesh.triangles.size * safeCount, MAX_OUTPUT_INDICES / 3))
+        val combined = ArrayList<CadTriangle>(projectedTris.toInt())
         for (i in 0 until safeCount) {
             val delta = dir * (spacingUnits * i)
             for (tri in mesh.triangles) {
-                if (combined.size * 3 >= MAX_OUTPUT_INDICES) break
                 combined.add(
                     CadTriangle(
                         v0 = tri.v0 + delta,
@@ -82,9 +95,8 @@ object IndustrialModifiers {
                     )
                 )
             }
-            if (combined.size * 3 >= MAX_OUTPUT_INDICES) break
         }
-        return packTriangles(combined, resultId, resultName, colorHex)
+        return packTriangles(combined, resultId, resultName, colorHex, "Linear array")
     }
 
     fun circularPattern(
@@ -98,6 +110,8 @@ object IndustrialModifiers {
     ): CadObjectDescriptor? {
         if (mesh.triangles.isEmpty()) return null
         val safeCount = count.coerceIn(1, 20)
+        val projectedTris = mesh.triangles.size.toLong() * safeCount
+        requireWithinTriangleBudget(projectedTris, "Circular array (x$safeCount)")
         val stepRad = if (safeCount <= 1) {
             0f
         } else if (abs(totalAngleDeg) >= 359.5f) {
@@ -117,19 +131,17 @@ object IndustrialModifiers {
             }
         }
 
-        val combined = ArrayList<CadTriangle>(min(mesh.triangles.size * safeCount, MAX_OUTPUT_INDICES / 3))
+        val combined = ArrayList<CadTriangle>(projectedTris.toInt())
         for (i in 0 until safeCount) {
             val rad = stepRad * i
             for (tri in mesh.triangles) {
-                if (combined.size * 3 >= MAX_OUTPUT_INDICES) break
                 val a = rotate(tri.v0, rad)
                 val b = rotate(tri.v1, rad)
                 val c = rotate(tri.v2, rad)
                 combined.add(CadTriangle(a, b, c, (b - a).cross(c - a).normalized()))
             }
-            if (combined.size * 3 >= MAX_OUTPUT_INDICES) break
         }
-        return packTriangles(combined, resultId, resultName, colorHex)
+        return packTriangles(combined, resultId, resultName, colorHex, "Circular array")
     }
 
     fun hollowShell(
@@ -140,6 +152,7 @@ object IndustrialModifiers {
         colorHex: Long,
     ): CadObjectDescriptor? {
         if (mesh.triangles.isEmpty()) return null
+        requireWithinTriangleBudget(mesh.triangles.size.toLong() * 2L, "Hollow shell")
         val ext = mesh.boundsMax - mesh.boundsMin
         val minExtent = min(ext.x, min(ext.y, ext.z)).coerceAtLeast(0.1f)
         val safeWall = wallThicknessUnits.coerceIn(0.03f, minExtent * 0.42f)
@@ -217,7 +230,11 @@ object IndustrialModifiers {
                 return packTriangles(combined, resultId, resultName, colorHex)
             }
 
-            val csgResult = CsgSolver.execute(mesh, innerMesh, BooleanOperation.DIFFERENCE, resultId, resultName, colorHex)
+            val csgResult = try {
+                CsgSolver.execute(mesh, innerMesh, BooleanOperation.DIFFERENCE, resultId, resultName, colorHex)
+            } catch (_: KernelLimitException) {
+                null
+            }
             if (csgResult != null) return csgResult
         }
 
@@ -419,8 +436,11 @@ object IndustrialModifiers {
         }
 
         val steps = subdivisions.coerceIn(1, 2)
+        var projectedTris = tris.size.toLong()
+        repeat(steps) { projectedTris *= 4L }
+        requireWithinTriangleBudget(projectedTris, "Smooth/Refine (x$steps)")
+
         repeat(steps) {
-            if (tris.size * 4 * 3 > MAX_OUTPUT_INDICES) return@repeat
             val edgeMid = HashMap<Long, Int>(tris.size * 2)
             fun edgeKey(a: Int, b: Int): Long {
                 val lo = min(a, b).toLong()
@@ -581,13 +601,15 @@ object IndustrialModifiers {
         return out.takeIf { it.isNotEmpty() }
     }
 
-    private fun packTriangles(
+    internal fun packTriangles(
         triangles: List<CadTriangle>,
         resultId: String,
         resultName: String,
         colorHex: Long,
+        operationLabel: String = "Solid modifier",
     ): CadObjectDescriptor? {
         if (triangles.isEmpty()) return null
+        requireWithinTriangleBudget(triangles.size.toLong(), operationLabel)
         val welded = ManifoldRpcCodec.weldMeshVertices(buildTempCadMesh(triangles)) ?: return null
         return ManifoldRpcCodec.packCsgDescriptor(
             vertices = welded.vertices,
