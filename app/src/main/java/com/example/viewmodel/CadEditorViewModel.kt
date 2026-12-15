@@ -63,6 +63,7 @@ import com.example.data.SketchPlane
 import com.example.data.SketchPlaneFrame
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -209,6 +210,7 @@ class CadEditorViewModel(
     private val projectId: String,
     localDraftStore: LocalDraftStore? = null,
     onboardingPreferences: OnboardingPreferences? = null,
+    private val computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : ViewModel() {
 
     private val isCloudBacked: Boolean = currentUserId != LocalCadProjectStore.LOCAL_USER_ID
@@ -627,12 +629,12 @@ class CadEditorViewModel(
         recordUndo: Boolean = true,
         toast: String? = null,
         liveInteractive: Boolean = false,
-    ) {
+    ): Boolean {
         if (newObjects.size > CadProjectRepository.MAX_SCENE_OBJECTS) {
             _uiState.update {
                 it.copy(toastMessage = "Scene limit reached (${CadProjectRepository.MAX_SCENE_OBJECTS} objects)")
             }
-            return
+            return false
         }
         val currentState = _uiState.value
         val prev = currentState.objects
@@ -678,6 +680,34 @@ class CadEditorViewModel(
             persistLocalDraftAsync(unsynced = true)
             scheduleAutoSave()
         }
+        return true
+    }
+
+    private fun commitAsyncSceneEdit(
+        expectedSources: List<CadObjectDescriptor>,
+        expectedSelectedIds: List<String>,
+        operationLabel: String,
+        newSelectedIds: (CadEditorUiState) -> List<String>,
+        buildNewObjects: (List<CadObjectDescriptor>) -> List<CadObjectDescriptor>,
+        toast: String,
+    ): Boolean {
+        val latest = _uiState.value
+        val latestById = latest.objects.associateBy { it.objId }
+        val sourcesUnchanged = expectedSources.isNotEmpty() &&
+            expectedSources.all { expected -> latestById[expected.objId] === expected }
+        if (!sourcesUnchanged) {
+            showMessage("Scene changed while $operationLabel was running — kept newer edits")
+            return false
+        }
+        return commitObjectsChange(
+            newObjects = buildNewObjects(latest.objects),
+            newSelectedIds = if (latest.selectedIds == expectedSelectedIds) {
+                newSelectedIds(latest)
+            } else {
+                latest.selectedIds
+            },
+            toast = toast,
+        )
     }
 
     fun finalizeInteractiveDiagnostics() {
@@ -2109,7 +2139,7 @@ class CadEditorViewModel(
         _uiState.update { it.copy(isBooleanRunning = true, pendingBooleanOp = null) }
 
         viewModelScope.launch {
-            val outcome = withContext(Dispatchers.Default) {
+            val outcome = withContext(computeDispatcher) {
                 try {
                     var currentDesc: CadObjectDescriptor? = null
                     var currentMesh = initialMesh
@@ -2164,19 +2194,23 @@ class CadEditorViewModel(
                 )
             )
             val consumedIds = involved.map { it.objId }.toSet()
-            val remaining = state.objects.filter { it.objId !in consumedIds }
             _uiState.update {
                 it.copy(
                     isBooleanRunning = false,
                     pendingBooleanOp = null,
-                    multiSelectMode = false,
                 )
             }
-            commitObjectsChange(
-                newObjects = remaining + parametricResult,
-                newSelectedIds = listOf(parametricResult.objId),
+            val applied = commitAsyncSceneEdit(
+                expectedSources = involved,
+                expectedSelectedIds = state.selectedIds,
+                operationLabel = "Boolean ${op.label}",
+                newSelectedIds = { listOf(parametricResult.objId) },
+                buildNewObjects = { latest -> latest.filter { it.objId !in consumedIds } + parametricResult },
                 toast = "Applied ${op.label} to ${involved.size} solids",
             )
+            if (applied) {
+                _uiState.update { it.copy(multiSelectMode = false) }
+            }
         }
     }
 
@@ -3112,7 +3146,7 @@ class CadEditorViewModel(
 
         _uiState.update { it.copy(isBooleanRunning = true) }
         viewModelScope.launch {
-            val outcome = withContext(Dispatchers.Default) {
+            val outcome = withContext(computeDispatcher) {
                 try {
                     val mirrored = IndustrialModifiers.mirror(
                         mesh = mesh,
@@ -3145,9 +3179,12 @@ class CadEditorViewModel(
                 return@launch
             }
             val out = (outcome as KernelOpOutcome.Success).value
-            commitObjectsChange(
-                newObjects = state.objects.map { if (it.objId == target.objId) out else it },
-                newSelectedIds = listOf(out.objId),
+            commitAsyncSceneEdit(
+                expectedSources = listOf(target),
+                expectedSelectedIds = state.selectedIds,
+                operationLabel = "Mirror",
+                newSelectedIds = { listOf(out.objId) },
+                buildNewObjects = { latest -> latest.map { if (it.objId == target.objId) out else it } },
                 toast = "Mirrored ${target.name} across $axis",
             )
         }
@@ -3168,7 +3205,7 @@ class CadEditorViewModel(
         val safeSpacingMm = spacingMm.coerceIn(1f, 300f)
         _uiState.update { it.copy(isBooleanRunning = true) }
         viewModelScope.launch {
-            val outcome = withContext(Dispatchers.Default) {
+            val outcome = withContext(computeDispatcher) {
                 try {
                     val pat = IndustrialModifiers.linearPattern(
                         mesh = mesh,
@@ -3201,9 +3238,12 @@ class CadEditorViewModel(
                 return@launch
             }
             val out = (outcome as KernelOpOutcome.Success).value
-            commitObjectsChange(
-                newObjects = state.objects.map { if (it.objId == target.objId) out else it },
-                newSelectedIds = listOf(out.objId),
+            commitAsyncSceneEdit(
+                expectedSources = listOf(target),
+                expectedSelectedIds = state.selectedIds,
+                operationLabel = "Linear array",
+                newSelectedIds = { listOf(out.objId) },
+                buildNewObjects = { latest -> latest.map { if (it.objId == target.objId) out else it } },
                 toast = "Linear array: $safeCount × $axis (${safeSpacingMm.toInt()} mm)",
             )
         }
@@ -3224,7 +3264,7 @@ class CadEditorViewModel(
         val safeAngle = totalAngleDeg.coerceIn(15f, 360f)
         _uiState.update { it.copy(isBooleanRunning = true) }
         viewModelScope.launch {
-            val outcome = withContext(Dispatchers.Default) {
+            val outcome = withContext(computeDispatcher) {
                 try {
                     val pat = IndustrialModifiers.circularPattern(
                         mesh = mesh,
@@ -3257,9 +3297,12 @@ class CadEditorViewModel(
                 return@launch
             }
             val out = (outcome as KernelOpOutcome.Success).value
-            commitObjectsChange(
-                newObjects = state.objects.map { if (it.objId == target.objId) out else it },
-                newSelectedIds = listOf(out.objId),
+            commitAsyncSceneEdit(
+                expectedSources = listOf(target),
+                expectedSelectedIds = state.selectedIds,
+                operationLabel = "Circular array",
+                newSelectedIds = { listOf(out.objId) },
+                buildNewObjects = { latest -> latest.map { if (it.objId == target.objId) out else it } },
                 toast = "Circular array: $safeCount around $axis (${safeAngle.toInt()}°)",
             )
         }
@@ -3279,7 +3322,7 @@ class CadEditorViewModel(
         val safeWallMm = wallThicknessMm.coerceIn(0.5f, 40f)
         _uiState.update { it.copy(isBooleanRunning = true) }
         viewModelScope.launch {
-            val outcome = withContext(Dispatchers.Default) {
+            val outcome = withContext(computeDispatcher) {
                 try {
                     val shelled = geometryKernel.hollowShellOperation(
                         mesh = mesh,
@@ -3308,9 +3351,12 @@ class CadEditorViewModel(
                 return@launch
             }
             val out = (outcome as KernelOpOutcome.Success).value
-            commitObjectsChange(
-                newObjects = state.objects.map { if (it.objId == target.objId) out else it },
-                newSelectedIds = listOf(out.objId),
+            commitAsyncSceneEdit(
+                expectedSources = listOf(target),
+                expectedSelectedIds = state.selectedIds,
+                operationLabel = "Hollow shell",
+                newSelectedIds = { listOf(out.objId) },
+                buildNewObjects = { latest -> latest.map { if (it.objId == target.objId) out else it } },
                 toast = String.format(Locale.US, "Shelled %s (%.1f mm wall)", target.name, safeWallMm),
             )
         }
@@ -3335,7 +3381,7 @@ class CadEditorViewModel(
         val offsetUnits = CadUnits.fromMm(offsetMm)
         _uiState.update { it.copy(isBooleanRunning = true) }
         viewModelScope.launch {
-            val outcome = withContext(Dispatchers.Default) {
+            val outcome = withContext(computeDispatcher) {
                 try {
                     val ts = System.currentTimeMillis()
                     val splitHalves = geometryKernel.planarSplitOperation(
@@ -3371,12 +3417,16 @@ class CadEditorViewModel(
             val negSpec = posSpec.copy(featureId = "feat_n_$ts", operationName = "NEG")
             val posFinal = posHalf.copy(parentId = target.parentId, parametricSpec = posSpec)
             val negFinal = negHalf.copy(parentId = target.parentId, parametricSpec = negSpec)
-            val nextList = state.objects.flatMap { obj ->
-                if (obj.objId == target.objId) listOf(posFinal, negFinal) else listOf(obj)
-            }
-            commitObjectsChange(
-                newObjects = nextList,
-                newSelectedIds = listOf(posFinal.objId, negFinal.objId),
+            commitAsyncSceneEdit(
+                expectedSources = listOf(target),
+                expectedSelectedIds = state.selectedIds,
+                operationLabel = "Planar split",
+                newSelectedIds = { listOf(posFinal.objId, negFinal.objId) },
+                buildNewObjects = { latest ->
+                    latest.flatMap { obj ->
+                        if (obj.objId == target.objId) listOf(posFinal, negFinal) else listOf(obj)
+                    }
+                },
                 toast = "Split ${target.name} into 2 closed solids",
             )
         }
@@ -3397,7 +3447,7 @@ class CadEditorViewModel(
         val safeCrease = creaseDeg.coerceIn(15f, 89f)
         _uiState.update { it.copy(isBooleanRunning = true) }
         viewModelScope.launch {
-            val outcome = withContext(Dispatchers.Default) {
+            val outcome = withContext(computeDispatcher) {
                 try {
                     val refined = geometryKernel.smoothRefineOperation(
                         mesh = mesh,
@@ -3428,9 +3478,12 @@ class CadEditorViewModel(
                 return@launch
             }
             val out = (outcome as KernelOpOutcome.Success).value
-            commitObjectsChange(
-                newObjects = state.objects.map { if (it.objId == target.objId) out else it },
-                newSelectedIds = listOf(out.objId),
+            commitAsyncSceneEdit(
+                expectedSources = listOf(target),
+                expectedSelectedIds = state.selectedIds,
+                operationLabel = "Smooth/Refine",
+                newSelectedIds = { listOf(out.objId) },
+                buildNewObjects = { latest -> latest.map { if (it.objId == target.objId) out else it } },
                 toast = "Refined ${target.name} (x$safeSub)",
             )
         }
@@ -3450,7 +3503,7 @@ class CadEditorViewModel(
         _uiState.update { it.copy(isBooleanRunning = true) }
         viewModelScope.launch {
             val lead = involved.first()
-            val outcome = withContext(Dispatchers.Default) {
+            val outcome = withContext(computeDispatcher) {
                 try {
                     val hull = geometryKernel.convexHullOperation(
                         meshes = meshes,
@@ -3478,9 +3531,12 @@ class CadEditorViewModel(
             }
             val out = (outcome as KernelOpOutcome.Success).value
             val consumed = involved.mapTo(HashSet(involved.size)) { it.objId }
-            commitObjectsChange(
-                newObjects = state.objects.filter { it.objId !in consumed } + out,
-                newSelectedIds = listOf(out.objId),
+            commitAsyncSceneEdit(
+                expectedSources = involved,
+                expectedSelectedIds = state.selectedIds,
+                operationLabel = "Convex Hull",
+                newSelectedIds = { listOf(out.objId) },
+                buildNewObjects = { latest -> latest.filter { it.objId !in consumed } + out },
                 toast = "Generated Convex Hull",
             )
         }
@@ -3492,7 +3548,7 @@ class CadEditorViewModel(
         if (state.isBooleanRunning) return
         _uiState.update { it.copy(isBooleanRunning = true) }
         viewModelScope.launch {
-            val outcome = withContext(Dispatchers.Default) {
+            val outcome = withContext(computeDispatcher) {
                 ParametricFeatureEvaluator.recomputeWithOutcome(target, updatedSpec, geometryKernel)
             }
             _uiState.update { it.copy(isBooleanRunning = false) }
@@ -3501,9 +3557,12 @@ class CadEditorViewModel(
                 return@launch
             }
             val rebuilt = (outcome as KernelOpOutcome.Success).value
-            commitObjectsChange(
-                newObjects = state.objects.map { if (it.objId == objId) rebuilt else it },
-                newSelectedIds = state.selectedIds,
+            commitAsyncSceneEdit(
+                expectedSources = listOf(target),
+                expectedSelectedIds = state.selectedIds,
+                operationLabel = "Parametric recompute",
+                newSelectedIds = { it.selectedIds },
+                buildNewObjects = { latest -> latest.map { if (it.objId == objId) rebuilt else it } },
                 toast = "Recomputed ${updatedSpec.opKind.label}",
             )
         }
