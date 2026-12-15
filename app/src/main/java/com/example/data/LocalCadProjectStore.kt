@@ -136,8 +136,7 @@ class LocalCadProjectStore(
                 savedAtMs = System.currentTimeMillis(),
                 objects = objects,
             )
-        )
-        Result.success(projectId)
+        ).map { projectId }
     }
 
     override suspend fun renameProject(
@@ -157,8 +156,7 @@ class LocalCadProjectStore(
                 baseCloudRevision = generateRevision(),
                 savedAtMs = System.currentTimeMillis(),
             )
-        )
-        Result.success(Unit)
+        ).map { }
     }
 
     override suspend fun saveProjectScene(
@@ -195,8 +193,7 @@ class LocalCadProjectStore(
                 savedAtMs = System.currentTimeMillis(),
                 objects = objects,
             )
-        )
-        Result.success(revision to 0)
+        ).map { revision to 0 }
     }
 
     override suspend fun duplicateProject(

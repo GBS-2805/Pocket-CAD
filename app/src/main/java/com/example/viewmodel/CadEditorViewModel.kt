@@ -318,14 +318,30 @@ class CadEditorViewModel(
         val store = activeDraftStore ?: return
         val snapshot = buildDraftSnapshot(unsynced)
         draftIoScope.launch {
-            store.saveDraft(snapshot)
+            store.saveDraft(snapshot).onFailure { err -> onLocalDraftWriteFailed(err) }
         }
     }
 
     private fun persistLocalDraftSync(unsynced: Boolean) {
         if (!initialized) return
         val store = activeDraftStore ?: return
-        store.saveDraft(buildDraftSnapshot(unsynced))
+        store.saveDraft(buildDraftSnapshot(unsynced)).onFailure { err ->
+            runCatching { Log.w(TAG, "Failed writing local draft on exit for $projectId", err) }
+        }
+    }
+
+    private fun onLocalDraftWriteFailed(err: Throwable) {
+        val detail = err.localizedMessage?.takeIf { it.isNotBlank() }
+        _uiState.update {
+            it.copy(
+                syncStatus = CloudSyncStatus.ERROR,
+                toastMessage = if (detail != null) {
+                    "Local draft save failed: $detail"
+                } else {
+                    "Local draft save failed"
+                },
+            )
+        }
     }
 
     private fun startLiveCloudSync() {
@@ -735,17 +751,30 @@ class CadEditorViewModel(
                             latest.gridSnap == snap.gridSnap &&
                             latest.camera.orthographic == snap.camera.orthographic
                         if (!pendingResave && unchangedSinceSnapshot) {
-                            isDirty = false
-                            activeDraftStore?.markSynced(currentUserId, projectId, savedRevision)
-                            _uiState.update {
-                                it.copy(
-                                    syncStatus = if (isCloudBacked) CloudSyncStatus.SYNCED else CloudSyncStatus.LOCAL_SAVED,
-                                    toastMessage = when {
-                                        !showToast -> it.toastMessage
-                                        isCloudBacked -> "Synced to cloud"
-                                        else -> "Saved locally"
-                                    },
+                            // LocalCadProjectStore already wrote the draft with synced metadata.
+                            val markResult = if (isCloudBacked) {
+                                activeDraftStore?.markSynced(currentUserId, projectId, savedRevision)
+                            } else {
+                                null
+                            }
+                            if (markResult?.isFailure == true) {
+                                isDirty = true
+                                onLocalDraftWriteFailed(
+                                    markResult.exceptionOrNull()
+                                        ?: IllegalStateException("Local draft metadata update failed")
                                 )
+                            } else {
+                                isDirty = false
+                                _uiState.update {
+                                    it.copy(
+                                        syncStatus = if (isCloudBacked) CloudSyncStatus.SYNCED else CloudSyncStatus.LOCAL_SAVED,
+                                        toastMessage = when {
+                                            !showToast -> it.toastMessage
+                                            isCloudBacked -> "Synced to cloud"
+                                            else -> "Saved locally"
+                                        },
+                                    )
+                                }
                             }
                         } else {
                             pendingResave = true
@@ -759,7 +788,7 @@ class CadEditorViewModel(
                             it.copy(
                                 syncStatus = CloudSyncStatus.ERROR,
                                 toastMessage = err?.localizedMessage
-                                    ?: "Cloud sync failed — local draft saved; tap Sync Error to retry",
+                                    ?: "Save failed — tap Sync Error to retry",
                             )
                         }
                     }

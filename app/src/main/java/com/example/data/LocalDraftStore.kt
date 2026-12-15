@@ -38,9 +38,13 @@ class LocalDraftStore(private val draftsDir: File) {
     private val _updates = MutableStateFlow(0L)
     val updates: StateFlow<Long> = _updates.asStateFlow()
 
-    fun saveDraft(draft: LocalCadDraft) {
-        if (draft.userId.isBlank() || draft.projectId.isBlank()) return
-        runCatching {
+    fun saveDraft(draft: LocalCadDraft): Result<Unit> {
+        if (draft.userId.isBlank() || draft.projectId.isBlank()) {
+            return Result.failure(
+                IllegalArgumentException("Cannot save local draft without a user ID and project ID")
+            )
+        }
+        val result = runCatching {
             val serializedObjects = CadSceneCodec.serializeObjectsBinary(draft.objects)
             val baos = ByteArrayOutputStream(serializedObjects.size + 256)
             DataOutputStream(baos).use { out ->
@@ -78,9 +82,19 @@ class LocalDraftStore(private val draftsDir: File) {
                 }
             }
             _updates.update { it + 1L }
-        }.onFailure { err ->
-            runCatching { Log.w(TAG, "Failed writing local CAD draft for ${draft.projectId}", err) }
         }
+        return result.fold(
+            onSuccess = { Result.success(Unit) },
+            onFailure = { err ->
+                runCatching { Log.w(TAG, "Failed writing local CAD draft for ${draft.projectId}", err) }
+                Result.failure(
+                    IllegalStateException(
+                        "Failed to save local draft: ${err.message ?: err.javaClass.simpleName}",
+                        err,
+                    )
+                )
+            },
+        )
     }
 
     fun loadDraft(userId: String, projectId: String): LocalCadDraft? {
@@ -146,10 +160,10 @@ class LocalDraftStore(private val draftsDir: File) {
         }
     }
 
-    fun markSynced(userId: String, projectId: String, syncedRevision: String) {
+    fun markSynced(userId: String, projectId: String, syncedRevision: String): Result<Unit> {
         // Load and write under one lock so a concurrent save cannot be overwritten by stale data.
-        synchronized(DRAFT_FILE_LOCK) {
-            val current = loadDraft(userId, projectId) ?: return@synchronized
+        return synchronized(DRAFT_FILE_LOCK) {
+            val current = loadDraft(userId, projectId) ?: return@synchronized Result.success(Unit)
             saveDraft(
                 current.copy(
                     baseCloudRevision = syncedRevision,
