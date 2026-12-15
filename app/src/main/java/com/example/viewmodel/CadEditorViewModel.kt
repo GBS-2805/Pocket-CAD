@@ -19,7 +19,9 @@ import com.example.cad.GizmoHandle
 import com.example.cad.HybridManifoldGeometryKernel
 import com.example.cad.IndustrialModifiers
 import com.example.cad.InterchangeExporters
+import com.example.cad.KernelLimitException
 import com.example.cad.KernelMeshDiagnostics
+import com.example.cad.KernelOpOutcome
 import com.example.cad.KotlinDeterministicKernel
 import com.example.cad.MeasurePick
 import com.example.cad.MeasureReadout
@@ -2078,37 +2080,51 @@ class CadEditorViewModel(
         _uiState.update { it.copy(isBooleanRunning = true, pendingBooleanOp = null) }
 
         viewModelScope.launch {
-            val resultObj = withContext(Dispatchers.Default) {
-                var currentDesc: CadObjectDescriptor? = null
-                var currentMesh = initialMesh
-                val baseObj = involved.first()
-                for ((idx, cutterMesh) in partnerMeshes.withIndex()) {
-                    val out = geometryKernel.booleanOperation(
-                        meshA = currentMesh,
-                        meshB = cutterMesh,
-                        operation = op,
-                        resultId = "csg_${System.currentTimeMillis()}_$idx",
-                        resultName = "${baseObj.name} (${op.label})".take(64),
-                        colorHex = baseObj.colorHex,
-                    ) ?: return@withContext null
-                    currentDesc = out
-                    if (idx < partnerMeshes.lastIndex) {
-                        currentMesh = MeshBuilder.buildMesh(out)
+            val outcome = withContext(Dispatchers.Default) {
+                try {
+                    var currentDesc: CadObjectDescriptor? = null
+                    var currentMesh = initialMesh
+                    val baseObj = involved.first()
+                    for ((idx, cutterMesh) in partnerMeshes.withIndex()) {
+                        val out = geometryKernel.booleanOperation(
+                            meshA = currentMesh,
+                            meshB = cutterMesh,
+                            operation = op,
+                            resultId = "csg_${System.currentTimeMillis()}_$idx",
+                            resultName = "${baseObj.name} (${op.label})".take(64),
+                            colorHex = baseObj.colorHex,
+                        )
+                        if (out == null) {
+                            return@withContext KernelOpOutcome.Failure(
+                                "Boolean ${op.label} produced empty geometry — ensure solids overlap"
+                            )
+                        }
+                        currentDesc = out
+                        if (idx < partnerMeshes.lastIndex) {
+                            currentMesh = MeshBuilder.buildMesh(out)
+                        }
                     }
+                    if (currentDesc != null) {
+                        KernelOpOutcome.Success(currentDesc)
+                    } else {
+                        KernelOpOutcome.Failure("Boolean ${op.label} produced empty geometry — ensure solids overlap")
+                    }
+                } catch (limit: KernelLimitException) {
+                    KernelOpOutcome.Failure(limit.message ?: "Boolean ${op.label} exceeded geometry limit")
                 }
-                currentDesc
             }
 
-            if (resultObj == null) {
+            if (outcome is KernelOpOutcome.Failure) {
                 _uiState.update {
                     it.copy(
                         isBooleanRunning = false,
                         pendingBooleanOp = null,
-                        toastMessage = "Boolean ${op.label} produced empty geometry — ensure solids overlap",
+                        toastMessage = outcome.reason,
                     )
                 }
                 return@launch
             }
+            val resultObj = (outcome as KernelOpOutcome.Success).value
 
             val parametricResult = resultObj.copy(
                 parametricSpec = ParametricFeatureSpec(
@@ -3067,32 +3083,39 @@ class CadEditorViewModel(
 
         _uiState.update { it.copy(isBooleanRunning = true) }
         viewModelScope.launch {
-            val out = withContext(Dispatchers.Default) {
-                IndustrialModifiers.mirror(
-                    mesh = mesh,
-                    axis = axis,
-                    planeOffsetUnits = CadUnits.fromMm(planeOffsetMm),
-                    keepOriginal = keepOriginal,
-                    resultId = "mirror_${System.currentTimeMillis()}",
-                    resultName = "${target.name.take(52)} Mirror",
-                    colorHex = target.colorHex,
-                )?.copy(
-                    parentId = target.parentId,
-                    parametricSpec = ParametricFeatureSpec(
-                        featureId = "feat_${System.currentTimeMillis()}",
-                        opKind = FeatureOpKind.MIRROR,
+            val outcome = withContext(Dispatchers.Default) {
+                try {
+                    val mirrored = IndustrialModifiers.mirror(
+                        mesh = mesh,
                         axis = axis,
-                        paramA = planeOffsetMm,
-                        paramB = if (keepOriginal) 1f else 0f,
-                        sourceOperands = listOf(target),
-                    ),
-                )
+                        planeOffsetUnits = CadUnits.fromMm(planeOffsetMm),
+                        keepOriginal = keepOriginal,
+                        resultId = "mirror_${System.currentTimeMillis()}",
+                        resultName = "${target.name.take(52)} Mirror",
+                        colorHex = target.colorHex,
+                    )?.copy(
+                        parentId = target.parentId,
+                        parametricSpec = ParametricFeatureSpec(
+                            featureId = "feat_${System.currentTimeMillis()}",
+                            opKind = FeatureOpKind.MIRROR,
+                            axis = axis,
+                            paramA = planeOffsetMm,
+                            paramB = if (keepOriginal) 1f else 0f,
+                            sourceOperands = listOf(target),
+                        ),
+                    )
+                    if (mirrored != null) KernelOpOutcome.Success(mirrored)
+                    else KernelOpOutcome.Failure("Mirror failed on selected solid")
+                } catch (limit: KernelLimitException) {
+                    KernelOpOutcome.Failure(limit.message ?: "Mirror exceeded geometry limit")
+                }
             }
             _uiState.update { it.copy(isBooleanRunning = false) }
-            if (out == null) {
-                showMessage("Mirror failed on selected solid")
+            if (outcome is KernelOpOutcome.Failure) {
+                showMessage(outcome.reason)
                 return@launch
             }
+            val out = (outcome as KernelOpOutcome.Success).value
             commitObjectsChange(
                 newObjects = state.objects.map { if (it.objId == target.objId) out else it },
                 newSelectedIds = listOf(out.objId),
@@ -3116,32 +3139,39 @@ class CadEditorViewModel(
         val safeSpacingMm = spacingMm.coerceIn(1f, 300f)
         _uiState.update { it.copy(isBooleanRunning = true) }
         viewModelScope.launch {
-            val out = withContext(Dispatchers.Default) {
-                IndustrialModifiers.linearPattern(
-                    mesh = mesh,
-                    axis = axis,
-                    count = safeCount,
-                    spacingUnits = CadUnits.fromMm(safeSpacingMm),
-                    resultId = "lpat_${System.currentTimeMillis()}",
-                    resultName = "${target.name.take(46)} Array x$safeCount",
-                    colorHex = target.colorHex,
-                )?.copy(
-                    parentId = target.parentId,
-                    parametricSpec = ParametricFeatureSpec(
-                        featureId = "feat_${System.currentTimeMillis()}",
-                        opKind = FeatureOpKind.PATTERN_LINEAR,
+            val outcome = withContext(Dispatchers.Default) {
+                try {
+                    val pat = IndustrialModifiers.linearPattern(
+                        mesh = mesh,
                         axis = axis,
                         count = safeCount,
-                        paramA = safeSpacingMm,
-                        sourceOperands = listOf(target),
-                    ),
-                )
+                        spacingUnits = CadUnits.fromMm(safeSpacingMm),
+                        resultId = "lpat_${System.currentTimeMillis()}",
+                        resultName = "${target.name.take(46)} Array x$safeCount",
+                        colorHex = target.colorHex,
+                    )?.copy(
+                        parentId = target.parentId,
+                        parametricSpec = ParametricFeatureSpec(
+                            featureId = "feat_${System.currentTimeMillis()}",
+                            opKind = FeatureOpKind.PATTERN_LINEAR,
+                            axis = axis,
+                            count = safeCount,
+                            paramA = safeSpacingMm,
+                            sourceOperands = listOf(target),
+                        ),
+                    )
+                    if (pat != null) KernelOpOutcome.Success(pat)
+                    else KernelOpOutcome.Failure("Linear array failed")
+                } catch (limit: KernelLimitException) {
+                    KernelOpOutcome.Failure(limit.message ?: "Linear array exceeded geometry limit")
+                }
             }
             _uiState.update { it.copy(isBooleanRunning = false) }
-            if (out == null) {
-                showMessage("Linear array failed")
+            if (outcome is KernelOpOutcome.Failure) {
+                showMessage(outcome.reason)
                 return@launch
             }
+            val out = (outcome as KernelOpOutcome.Success).value
             commitObjectsChange(
                 newObjects = state.objects.map { if (it.objId == target.objId) out else it },
                 newSelectedIds = listOf(out.objId),
@@ -3165,32 +3195,39 @@ class CadEditorViewModel(
         val safeAngle = totalAngleDeg.coerceIn(15f, 360f)
         _uiState.update { it.copy(isBooleanRunning = true) }
         viewModelScope.launch {
-            val out = withContext(Dispatchers.Default) {
-                IndustrialModifiers.circularPattern(
-                    mesh = mesh,
-                    axis = axis,
-                    count = safeCount,
-                    totalAngleDeg = safeAngle,
-                    resultId = "cpat_${System.currentTimeMillis()}",
-                    resultName = "${target.name.take(44)} Radial x$safeCount",
-                    colorHex = target.colorHex,
-                )?.copy(
-                    parentId = target.parentId,
-                    parametricSpec = ParametricFeatureSpec(
-                        featureId = "feat_${System.currentTimeMillis()}",
-                        opKind = FeatureOpKind.PATTERN_CIRCULAR,
+            val outcome = withContext(Dispatchers.Default) {
+                try {
+                    val pat = IndustrialModifiers.circularPattern(
+                        mesh = mesh,
                         axis = axis,
                         count = safeCount,
-                        paramA = safeAngle,
-                        sourceOperands = listOf(target),
-                    ),
-                )
+                        totalAngleDeg = safeAngle,
+                        resultId = "cpat_${System.currentTimeMillis()}",
+                        resultName = "${target.name.take(44)} Radial x$safeCount",
+                        colorHex = target.colorHex,
+                    )?.copy(
+                        parentId = target.parentId,
+                        parametricSpec = ParametricFeatureSpec(
+                            featureId = "feat_${System.currentTimeMillis()}",
+                            opKind = FeatureOpKind.PATTERN_CIRCULAR,
+                            axis = axis,
+                            count = safeCount,
+                            paramA = safeAngle,
+                            sourceOperands = listOf(target),
+                        ),
+                    )
+                    if (pat != null) KernelOpOutcome.Success(pat)
+                    else KernelOpOutcome.Failure("Circular array failed")
+                } catch (limit: KernelLimitException) {
+                    KernelOpOutcome.Failure(limit.message ?: "Circular array exceeded geometry limit")
+                }
             }
             _uiState.update { it.copy(isBooleanRunning = false) }
-            if (out == null) {
-                showMessage("Circular array failed")
+            if (outcome is KernelOpOutcome.Failure) {
+                showMessage(outcome.reason)
                 return@launch
             }
+            val out = (outcome as KernelOpOutcome.Success).value
             commitObjectsChange(
                 newObjects = state.objects.map { if (it.objId == target.objId) out else it },
                 newSelectedIds = listOf(out.objId),
@@ -3213,28 +3250,35 @@ class CadEditorViewModel(
         val safeWallMm = wallThicknessMm.coerceIn(0.5f, 40f)
         _uiState.update { it.copy(isBooleanRunning = true) }
         viewModelScope.launch {
-            val out = withContext(Dispatchers.Default) {
-                geometryKernel.hollowShellOperation(
-                    mesh = mesh,
-                    wallThicknessUnits = CadUnits.fromMm(safeWallMm),
-                    resultId = "shell_${System.currentTimeMillis()}",
-                    resultName = "${target.name.take(52)} Shell",
-                    colorHex = target.colorHex,
-                )?.copy(
-                    parentId = target.parentId,
-                    parametricSpec = ParametricFeatureSpec(
-                        featureId = "feat_${System.currentTimeMillis()}",
-                        opKind = FeatureOpKind.SHELL,
-                        paramA = safeWallMm,
-                        sourceOperands = listOf(target),
-                    ),
-                )
+            val outcome = withContext(Dispatchers.Default) {
+                try {
+                    val shelled = geometryKernel.hollowShellOperation(
+                        mesh = mesh,
+                        wallThicknessUnits = CadUnits.fromMm(safeWallMm),
+                        resultId = "shell_${System.currentTimeMillis()}",
+                        resultName = "${target.name.take(52)} Shell",
+                        colorHex = target.colorHex,
+                    )?.copy(
+                        parentId = target.parentId,
+                        parametricSpec = ParametricFeatureSpec(
+                            featureId = "feat_${System.currentTimeMillis()}",
+                            opKind = FeatureOpKind.SHELL,
+                            paramA = safeWallMm,
+                            sourceOperands = listOf(target),
+                        ),
+                    )
+                    if (shelled != null) KernelOpOutcome.Success(shelled)
+                    else KernelOpOutcome.Failure("Hollow shell failed — thickness may exceed solid")
+                } catch (limit: KernelLimitException) {
+                    KernelOpOutcome.Failure(limit.message ?: "Hollow shell exceeded geometry limit")
+                }
             }
             _uiState.update { it.copy(isBooleanRunning = false) }
-            if (out == null) {
-                showMessage("Hollow shell failed — thickness may exceed solid")
+            if (outcome is KernelOpOutcome.Failure) {
+                showMessage(outcome.reason)
                 return@launch
             }
+            val out = (outcome as KernelOpOutcome.Success).value
             commitObjectsChange(
                 newObjects = state.objects.map { if (it.objId == target.objId) out else it },
                 newSelectedIds = listOf(out.objId),
@@ -3262,24 +3306,30 @@ class CadEditorViewModel(
         val offsetUnits = CadUnits.fromMm(offsetMm)
         _uiState.update { it.copy(isBooleanRunning = true) }
         viewModelScope.launch {
-            val halves = withContext(Dispatchers.Default) {
-                val ts = System.currentTimeMillis()
-                geometryKernel.planarSplitOperation(
-                    mesh = mesh,
-                    normal = normal,
-                    offsetUnits = offsetUnits,
-                    resultIdPos = "split_p_$ts",
-                    resultIdNeg = "split_n_$ts",
-                    baseName = target.name.take(54),
-                    colorHex = target.colorHex,
-                )
+            val outcome = withContext(Dispatchers.Default) {
+                try {
+                    val ts = System.currentTimeMillis()
+                    val splitHalves = geometryKernel.planarSplitOperation(
+                        mesh = mesh,
+                        normal = normal,
+                        offsetUnits = offsetUnits,
+                        resultIdPos = "split_p_$ts",
+                        resultIdNeg = "split_n_$ts",
+                        baseName = target.name.take(54),
+                        colorHex = target.colorHex,
+                    )
+                    if (splitHalves != null) KernelOpOutcome.Success(splitHalves)
+                    else KernelOpOutcome.Failure("Split plane did not intersect \"${target.name}\"")
+                } catch (limit: KernelLimitException) {
+                    KernelOpOutcome.Failure(limit.message ?: "Planar split exceeded geometry limit")
+                }
             }
             _uiState.update { it.copy(isBooleanRunning = false) }
-            if (halves == null) {
-                showMessage("Split plane did not intersect \"${target.name}\"")
+            if (outcome is KernelOpOutcome.Failure) {
+                showMessage(outcome.reason)
                 return@launch
             }
-            val (posHalf, negHalf) = halves
+            val (posHalf, negHalf) = (outcome as KernelOpOutcome.Success).value
             val ts = System.currentTimeMillis()
             val posSpec = ParametricFeatureSpec(
                 featureId = "feat_p_$ts",
@@ -3318,30 +3368,37 @@ class CadEditorViewModel(
         val safeCrease = creaseDeg.coerceIn(15f, 89f)
         _uiState.update { it.copy(isBooleanRunning = true) }
         viewModelScope.launch {
-            val out = withContext(Dispatchers.Default) {
-                geometryKernel.smoothRefineOperation(
-                    mesh = mesh,
-                    subdivisions = safeSub,
-                    creaseAngleDeg = safeCrease,
-                    resultId = "smooth_${System.currentTimeMillis()}",
-                    resultName = "${target.name.take(52)} Smooth",
-                    colorHex = target.colorHex,
-                )?.copy(
-                    parentId = target.parentId,
-                    parametricSpec = ParametricFeatureSpec(
-                        featureId = "feat_${System.currentTimeMillis()}",
-                        opKind = FeatureOpKind.SMOOTH_REFINE,
-                        count = safeSub,
-                        paramA = safeCrease,
-                        sourceOperands = listOf(target),
-                    ),
-                )
+            val outcome = withContext(Dispatchers.Default) {
+                try {
+                    val refined = geometryKernel.smoothRefineOperation(
+                        mesh = mesh,
+                        subdivisions = safeSub,
+                        creaseAngleDeg = safeCrease,
+                        resultId = "smooth_${System.currentTimeMillis()}",
+                        resultName = "${target.name.take(52)} Smooth",
+                        colorHex = target.colorHex,
+                    )?.copy(
+                        parentId = target.parentId,
+                        parametricSpec = ParametricFeatureSpec(
+                            featureId = "feat_${System.currentTimeMillis()}",
+                            opKind = FeatureOpKind.SMOOTH_REFINE,
+                            count = safeSub,
+                            paramA = safeCrease,
+                            sourceOperands = listOf(target),
+                        ),
+                    )
+                    if (refined != null) KernelOpOutcome.Success(refined)
+                    else KernelOpOutcome.Failure("Smooth/Refine failed")
+                } catch (limit: KernelLimitException) {
+                    KernelOpOutcome.Failure(limit.message ?: "Smooth/Refine exceeded geometry limit")
+                }
             }
             _uiState.update { it.copy(isBooleanRunning = false) }
-            if (out == null) {
-                showMessage("Smooth/Refine failed")
+            if (outcome is KernelOpOutcome.Failure) {
+                showMessage(outcome.reason)
                 return@launch
             }
+            val out = (outcome as KernelOpOutcome.Success).value
             commitObjectsChange(
                 newObjects = state.objects.map { if (it.objId == target.objId) out else it },
                 newSelectedIds = listOf(out.objId),
@@ -3364,26 +3421,33 @@ class CadEditorViewModel(
         _uiState.update { it.copy(isBooleanRunning = true) }
         viewModelScope.launch {
             val lead = involved.first()
-            val out = withContext(Dispatchers.Default) {
-                geometryKernel.convexHullOperation(
-                    meshes = meshes,
-                    resultId = "hull_${System.currentTimeMillis()}",
-                    resultName = if (involved.size > 1) "Convex Hull (${involved.size})" else "${lead.name.take(54)} Hull",
-                    colorHex = lead.colorHex,
-                )?.copy(
-                    parentId = lead.parentId,
-                    parametricSpec = ParametricFeatureSpec(
-                        featureId = "feat_${System.currentTimeMillis()}",
-                        opKind = FeatureOpKind.CONVEX_HULL,
-                        sourceOperands = involved,
-                    ),
-                )
+            val outcome = withContext(Dispatchers.Default) {
+                try {
+                    val hull = geometryKernel.convexHullOperation(
+                        meshes = meshes,
+                        resultId = "hull_${System.currentTimeMillis()}",
+                        resultName = if (involved.size > 1) "Convex Hull (${involved.size})" else "${lead.name.take(54)} Hull",
+                        colorHex = lead.colorHex,
+                    )?.copy(
+                        parentId = lead.parentId,
+                        parametricSpec = ParametricFeatureSpec(
+                            featureId = "feat_${System.currentTimeMillis()}",
+                            opKind = FeatureOpKind.CONVEX_HULL,
+                            sourceOperands = involved,
+                        ),
+                    )
+                    if (hull != null) KernelOpOutcome.Success(hull)
+                    else KernelOpOutcome.Failure("Convex hull failed on selected geometry")
+                } catch (limit: KernelLimitException) {
+                    KernelOpOutcome.Failure(limit.message ?: "Convex hull exceeded geometry limit")
+                }
             }
             _uiState.update { it.copy(isBooleanRunning = false) }
-            if (out == null) {
-                showMessage("Convex hull failed on selected geometry")
+            if (outcome is KernelOpOutcome.Failure) {
+                showMessage(outcome.reason)
                 return@launch
             }
+            val out = (outcome as KernelOpOutcome.Success).value
             val consumed = involved.mapTo(HashSet(involved.size)) { it.objId }
             commitObjectsChange(
                 newObjects = state.objects.filter { it.objId !in consumed } + out,
@@ -3399,14 +3463,15 @@ class CadEditorViewModel(
         if (state.isBooleanRunning) return
         _uiState.update { it.copy(isBooleanRunning = true) }
         viewModelScope.launch {
-            val rebuilt = withContext(Dispatchers.Default) {
-                ParametricFeatureEvaluator.recompute(target, updatedSpec, geometryKernel)
+            val outcome = withContext(Dispatchers.Default) {
+                ParametricFeatureEvaluator.recomputeWithOutcome(target, updatedSpec, geometryKernel)
             }
             _uiState.update { it.copy(isBooleanRunning = false) }
-            if (rebuilt == null) {
-                showMessage("Failed to recompute ${updatedSpec.opKind.label}")
+            if (outcome is KernelOpOutcome.Failure) {
+                showMessage(outcome.reason)
                 return@launch
             }
+            val rebuilt = (outcome as KernelOpOutcome.Success).value
             commitObjectsChange(
                 newObjects = state.objects.map { if (it.objId == objId) rebuilt else it },
                 newSelectedIds = state.selectedIds,

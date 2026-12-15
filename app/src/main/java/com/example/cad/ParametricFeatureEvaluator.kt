@@ -1,53 +1,99 @@
 package com.example.cad
 
+import com.example.data.CadKind
 import com.example.data.CadObjectDescriptor
 import com.example.data.FeatureOpKind
 import com.example.data.ParametricFeatureSpec
 
 /**
- * Evaluates and manages Formia's non-destructive parametric feature tree nodes stored in [ParametricFeatureSpec].
- * Allows inspecting feature history, editing parameters & recomputing from [ParametricFeatureSpec.sourceOperands],
- * toggling feature suppression, or unpacking source operands back into standalone editable objects.
+ * Evaluates and manages Formia's parametric feature tree nodes stored in [ParametricFeatureSpec].
+ * Recursively evaluates nested [ParametricFeatureSpec.sourceOperands] bottom-up from root
+ * parametric primitives/sketches before executing parent Booleans or modifiers, rather than
+ * trusting stale pre-baked child meshes.
  */
 object ParametricFeatureEvaluator {
+    private const val MAX_FEATURE_DEPTH = 8
+
+    suspend fun recomputeWithOutcome(
+        target: CadObjectDescriptor,
+        updatedSpec: ParametricFeatureSpec,
+        kernel: GeometryKernel,
+    ): KernelOpOutcome<CadObjectDescriptor> {
+        return try {
+            val rebuilt = recomputeInternal(target, updatedSpec, kernel, depth = 0)
+            if (rebuilt != null) {
+                KernelOpOutcome.Success(rebuilt)
+            } else {
+                KernelOpOutcome.Failure("Failed to recompute ${updatedSpec.opKind.label}: operation produced empty geometry")
+            }
+        } catch (limit: KernelLimitException) {
+            KernelOpOutcome.Failure(limit.message ?: "${updatedSpec.opKind.label} exceeded geometry limit")
+        }
+    }
 
     suspend fun recompute(
         target: CadObjectDescriptor,
         updatedSpec: ParametricFeatureSpec,
         kernel: GeometryKernel,
+    ): CadObjectDescriptor? = recomputeInternal(target, updatedSpec, kernel, depth = 0)
+
+    private suspend fun resolveOperand(
+        operand: CadObjectDescriptor,
+        kernel: GeometryKernel,
+        depth: Int,
     ): CadObjectDescriptor? {
-        if (updatedSpec.suppressed || updatedSpec.sourceOperands.isEmpty()) {
-            val rawBase = updatedSpec.sourceOperands.firstOrNull() ?: return target.copy(parametricSpec = updatedSpec)
-            val baseMesh = MeshBuilder.buildMesh(rawBase)
-            val packed = IndustrialModifiers.linearPattern(
-                mesh = baseMesh,
-                axis = "X",
-                count = 1,
-                spacingUnits = 0f,
-                resultId = target.objId,
-                resultName = target.name,
-                colorHex = target.colorHex,
-            ) ?: return null
-            return packed.copy(
+        val childSpec = operand.parametricSpec
+        if (childSpec == null || depth >= MAX_FEATURE_DEPTH) {
+            return operand
+        }
+        return recomputeInternal(operand, childSpec, kernel, depth + 1)
+    }
+
+    private suspend fun recomputeInternal(
+        target: CadObjectDescriptor,
+        updatedSpec: ParametricFeatureSpec,
+        kernel: GeometryKernel,
+        depth: Int,
+    ): CadObjectDescriptor? {
+        if (updatedSpec.sourceOperands.isEmpty()) {
+            return target.copy(parametricSpec = updatedSpec)
+        }
+
+        if (updatedSpec.suppressed) {
+            val resolvedFirst = resolveOperand(updatedSpec.sourceOperands.first(), kernel, depth)
+                ?: return null
+            val finalOperands = listOf(resolvedFirst) + updatedSpec.sourceOperands.drop(1)
+            val finalSpec = updatedSpec.copy(sourceOperands = finalOperands)
+            // Keep parametric primitive/sketch kind unbaked when suppressed instead of baking a dummy mesh.
+            return resolvedFirst.copy(
+                objId = target.objId,
+                name = target.name,
                 parentId = target.parentId,
                 visible = target.visible,
                 locked = target.locked,
-                parametricSpec = updatedSpec,
+                colorHex = target.colorHex,
+                parametricSpec = finalSpec,
             )
         }
 
-        val operands = updatedSpec.sourceOperands
-        val rebuilt: CadObjectDescriptor? = when (updatedSpec.opKind) {
+        val resolvedOperands = ArrayList<CadObjectDescriptor>(updatedSpec.sourceOperands.size)
+        for (op in updatedSpec.sourceOperands) {
+            val evaluated = resolveOperand(op, kernel, depth) ?: return null
+            resolvedOperands.add(evaluated)
+        }
+        val finalSpec = updatedSpec.copy(sourceOperands = resolvedOperands)
+
+        val rebuilt: CadObjectDescriptor? = when (finalSpec.opKind) {
             FeatureOpKind.BOOLEAN -> {
-                if (operands.size < 2) null
+                if (resolvedOperands.size < 2) null
                 else {
-                    val op = BooleanOperation.entries.firstOrNull { it.name == updatedSpec.operationName }
+                    val op = BooleanOperation.entries.firstOrNull { it.name == finalSpec.operationName }
                         ?: BooleanOperation.DIFFERENCE
-                    val meshA = MeshBuilder.buildMesh(operands[0])
+                    val meshA = MeshBuilder.buildMesh(resolvedOperands[0])
                     var accDesc: CadObjectDescriptor? = null
-                    for (i in 1 until operands.size) {
+                    for (i in 1 until resolvedOperands.size) {
                         val curMesh = accDesc?.let { MeshBuilder.buildMesh(it) } ?: meshA
-                        val meshB = MeshBuilder.buildMesh(operands[i])
+                        val meshB = MeshBuilder.buildMesh(resolvedOperands[i])
                         accDesc = kernel.booleanOperation(
                             meshA = curMesh,
                             meshB = meshB,
@@ -63,8 +109,8 @@ object ParametricFeatureEvaluator {
             }
 
             FeatureOpKind.SHELL -> {
-                val baseMesh = MeshBuilder.buildMesh(operands.first())
-                val wallUnits = CadUnits.fromMm(updatedSpec.paramA.coerceIn(0.5f, 40f))
+                val baseMesh = MeshBuilder.buildMesh(resolvedOperands.first())
+                val wallUnits = CadUnits.fromMm(finalSpec.paramA.coerceIn(0.5f, 40f))
                 kernel.hollowShellOperation(
                     mesh = baseMesh,
                     wallThicknessUnits = wallUnits,
@@ -75,12 +121,12 @@ object ParametricFeatureEvaluator {
             }
 
             FeatureOpKind.MIRROR -> {
-                val baseMesh = MeshBuilder.buildMesh(operands.first())
-                val offsetUnits = CadUnits.fromMm(updatedSpec.paramA)
-                val keepOrig = updatedSpec.paramB >= 0.5f
+                val baseMesh = MeshBuilder.buildMesh(resolvedOperands.first())
+                val offsetUnits = CadUnits.fromMm(finalSpec.paramA)
+                val keepOrig = finalSpec.paramB >= 0.5f
                 IndustrialModifiers.mirror(
                     mesh = baseMesh,
-                    axis = updatedSpec.axis,
+                    axis = finalSpec.axis,
                     planeOffsetUnits = offsetUnits,
                     keepOriginal = keepOrig,
                     resultId = target.objId,
@@ -90,12 +136,12 @@ object ParametricFeatureEvaluator {
             }
 
             FeatureOpKind.PATTERN_LINEAR -> {
-                val baseMesh = MeshBuilder.buildMesh(operands.first())
-                val spacingUnits = CadUnits.fromMm(updatedSpec.paramA.coerceIn(1f, 300f))
+                val baseMesh = MeshBuilder.buildMesh(resolvedOperands.first())
+                val spacingUnits = CadUnits.fromMm(finalSpec.paramA.coerceIn(1f, 300f))
                 IndustrialModifiers.linearPattern(
                     mesh = baseMesh,
-                    axis = updatedSpec.axis,
-                    count = updatedSpec.count.coerceIn(2, 16),
+                    axis = finalSpec.axis,
+                    count = finalSpec.count.coerceIn(2, 16),
                     spacingUnits = spacingUnits,
                     resultId = target.objId,
                     resultName = target.name,
@@ -104,12 +150,12 @@ object ParametricFeatureEvaluator {
             }
 
             FeatureOpKind.PATTERN_CIRCULAR -> {
-                val baseMesh = MeshBuilder.buildMesh(operands.first())
-                val angleDeg = updatedSpec.paramA.coerceIn(15f, 360f)
+                val baseMesh = MeshBuilder.buildMesh(resolvedOperands.first())
+                val angleDeg = finalSpec.paramA.coerceIn(15f, 360f)
                 IndustrialModifiers.circularPattern(
                     mesh = baseMesh,
-                    axis = updatedSpec.axis,
-                    count = updatedSpec.count.coerceIn(2, 20),
+                    axis = finalSpec.axis,
+                    count = finalSpec.count.coerceIn(2, 20),
                     totalAngleDeg = angleDeg,
                     resultId = target.objId,
                     resultName = target.name,
@@ -118,13 +164,13 @@ object ParametricFeatureEvaluator {
             }
 
             FeatureOpKind.PLANAR_SPLIT -> {
-                val baseMesh = MeshBuilder.buildMesh(operands.first())
-                val normal = when (updatedSpec.axis.uppercase()) {
+                val baseMesh = MeshBuilder.buildMesh(resolvedOperands.first())
+                val normal = when (finalSpec.axis.uppercase()) {
                     "X" -> Vec3.UNIT_X
                     "Z" -> Vec3.UNIT_Z
                     else -> Vec3.UNIT_Y
                 }
-                val offsetUnits = CadUnits.fromMm(updatedSpec.paramA)
+                val offsetUnits = CadUnits.fromMm(finalSpec.paramA)
                 val halves = kernel.planarSplitOperation(
                     mesh = baseMesh,
                     normal = normal,
@@ -134,13 +180,13 @@ object ParametricFeatureEvaluator {
                     baseName = target.name.removeSuffix(" (+)").removeSuffix(" (-)"),
                     colorHex = target.colorHex,
                 )
-                if (updatedSpec.operationName == "NEG") halves?.second else halves?.first
+                if (finalSpec.operationName == "NEG") halves?.second else halves?.first
             }
 
             FeatureOpKind.SMOOTH_REFINE -> {
-                val baseMesh = MeshBuilder.buildMesh(operands.first())
-                val sub = updatedSpec.count.coerceIn(1, 3)
-                val creaseDeg = updatedSpec.paramA.coerceIn(15f, 89f)
+                val baseMesh = MeshBuilder.buildMesh(resolvedOperands.first())
+                val sub = finalSpec.count.coerceIn(1, 2)
+                val creaseDeg = finalSpec.paramA.coerceIn(15f, 89f)
                 kernel.smoothRefineOperation(
                     mesh = baseMesh,
                     subdivisions = sub,
@@ -152,7 +198,7 @@ object ParametricFeatureEvaluator {
             }
 
             FeatureOpKind.CONVEX_HULL -> {
-                val meshes = operands.map { MeshBuilder.buildMesh(it) }
+                val meshes = resolvedOperands.map { MeshBuilder.buildMesh(it) }
                 kernel.convexHullOperation(
                     meshes = meshes,
                     resultId = target.objId,
@@ -166,7 +212,7 @@ object ParametricFeatureEvaluator {
             parentId = target.parentId,
             visible = target.visible,
             locked = target.locked,
-            parametricSpec = updatedSpec,
+            parametricSpec = finalSpec,
         )
     }
 
@@ -180,3 +226,4 @@ object ParametricFeatureEvaluator {
         }
     }
 }
+

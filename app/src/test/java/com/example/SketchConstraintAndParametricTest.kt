@@ -224,6 +224,61 @@ class SketchConstraintAndParametricTest {
         assertEquals("a", unpacked[0].objId)
         assertEquals("b", unpacked[1].objId)
         assertTrue(unpacked.all { it.visible })
+        assertEquals(CadKind.BOX, suppressedObj.kind)
+    }
+
+    @Test
+    fun parametricFeatureEvaluator_recomputesNestedTreeRecursivelyFromRootParameters() = runBlocking {
+        val kernel: GeometryKernel = KotlinDeterministicKernel
+        val rootBoxV1 = CadObjectDescriptor(
+            objId = "root_box",
+            name = "Base",
+            kind = CadKind.BOX,
+            width = 4f,
+            height = 4f,
+            depth = 4f,
+        )
+        val rootBoxV2 = rootBoxV1.copy(width = 6f, height = 4f, depth = 4f)
+
+        val staleShell = kernel.hollowShellOperation(
+            mesh = MeshBuilder.buildMesh(rootBoxV1),
+            wallThicknessUnits = 0.4f,
+            resultId = "nested_shell",
+            resultName = "Shell",
+            colorHex = 0xFF38BDF8L,
+        )!!.copy(
+            parametricSpec = ParametricFeatureSpec(
+                featureId = "feat_shell",
+                opKind = FeatureOpKind.SHELL,
+                paramA = 4f,
+                sourceOperands = listOf(rootBoxV2),
+            )
+        )
+
+        val arraySpec = ParametricFeatureSpec(
+            featureId = "feat_array",
+            opKind = FeatureOpKind.PATTERN_LINEAR,
+            axis = "X",
+            count = 2,
+            paramA = 80f,
+            sourceOperands = listOf(staleShell),
+        )
+        val topTarget = CadObjectDescriptor(
+            objId = "top_array",
+            name = "Array",
+            kind = CadKind.CSG_RESULT,
+            parametricSpec = arraySpec,
+        )
+
+        val recomputed = ParametricFeatureEvaluator.recompute(topTarget, arraySpec, kernel)
+        assertNotNull(recomputed)
+        val mesh = MeshBuilder.buildMesh(recomputed!!)
+        // Recomputing nested shell with updated root width=60mm must exceed stale 40mm shell bounds along X.
+        val updatedShellInSpec = recomputed.parametricSpec!!.sourceOperands.first()
+        val updatedShellMesh = MeshBuilder.buildMesh(updatedShellInSpec)
+        val spanX = updatedShellMesh.boundsMax.x - updatedShellMesh.boundsMin.x
+        assertTrue("Expected nested shell width ~6.0 units from rootBoxV2, got $spanX", spanX in 5.8f..6.2f)
+        assertTrue("Expected 2-instance array volume > single shell", CadKernelMath.signedVolumeMm3(mesh) > CadKernelMath.signedVolumeMm3(updatedShellMesh) * 1.8f)
     }
 
     private fun buildV1BoxBinary(objId: String, name: String): ByteArray {
