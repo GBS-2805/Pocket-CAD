@@ -19,6 +19,41 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import java.util.UUID
 
+internal data class CloudSceneChunk(
+    val chunkIndex: Long?,
+    val payload: String?,
+)
+
+/**
+ * Selects payloads for indices 0 until [declaredChunkCount]. Docs outside that range are
+ * stale extras and are ignored; any gap, duplicate, or corrupt entry in the declared range fails.
+ */
+internal fun selectDeclaredSceneChunkPayloads(
+    declaredChunkCount: Int,
+    chunks: List<CloudSceneChunk>,
+): List<String> {
+    require(declaredChunkCount in 1..CadSceneCodec.MAX_CHUNKS) {
+        "Invalid cloud scene chunk count: $declaredChunkCount"
+    }
+    val payloadByIndex = HashMap<Int, String>(declaredChunkCount)
+    for (chunk in chunks) {
+        val index = chunk.chunkIndex
+        require(index != null && index >= 0L && index < CadSceneCodec.MAX_CHUNKS.toLong()) {
+            "Invalid cloud scene chunk index: $index"
+        }
+        if (index >= declaredChunkCount.toLong()) continue
+        val slot = index.toInt()
+        require(slot !in payloadByIndex) { "Duplicate cloud scene chunk index: $slot" }
+        val payload = chunk.payload
+        require(!payload.isNullOrEmpty()) { "Missing cloud scene chunk payload at index $slot" }
+        payloadByIndex[slot] = payload
+    }
+    require(payloadByIndex.size == declaredChunkCount) {
+        "Incomplete cloud scene chunks (${payloadByIndex.size}/$declaredChunkCount)."
+    }
+    return List(declaredChunkCount) { payloadByIndex.getValue(it) }
+}
+
 class CadProjectRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth,
@@ -97,7 +132,12 @@ class CadProjectRepository(
     }
 
     override suspend fun loadProjectObjects(userId: String, project: CadProject): Result<List<CadObjectDescriptor>> {
-        if (project.chunkCount <= 0) {
+        if (project.chunkCount < 0 || project.chunkCount > CadSceneCodec.MAX_CHUNKS) {
+            return Result.failure(
+                IllegalArgumentException("Invalid cloud scene chunk count: ${project.chunkCount}")
+            )
+        }
+        if (project.chunkCount == 0) {
             return Result.success(project.parsedObjects())
         }
         val uid = requireUserId(userId)
@@ -110,16 +150,15 @@ class CadProjectRepository(
                 .orderBy("chunkIndex")
                 .get()
                 .await()
-            val orderedPayloads = snap.documents
-                .sortedBy { it.getLong("chunkIndex") ?: Long.MAX_VALUE }
-                .mapNotNull { it.getString("payload") }
-            if (orderedPayloads.size < project.chunkCount) {
-                return Result.failure(
-                    IllegalStateException(
-                        "Incomplete cloud scene chunks (${orderedPayloads.size}/${project.chunkCount})."
+            val orderedPayloads = selectDeclaredSceneChunkPayloads(
+                declaredChunkCount = project.chunkCount,
+                chunks = snap.documents.map { doc ->
+                    CloudSceneChunk(
+                        chunkIndex = doc.getLong("chunkIndex"),
+                        payload = doc.getString("payload"),
                     )
-                )
-            }
+                },
+            )
             val decoded = CadSceneCodec.decodeFromChunks(orderedPayloads)
             Result.success(decoded)
         } catch (e: CancellationException) {

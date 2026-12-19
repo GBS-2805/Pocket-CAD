@@ -19,6 +19,9 @@ object CadSceneCodec {
     private const val MAX_FEATURE_DEPTH = 8
     const val DEFAULT_CHUNK_CHAR_LIMIT = 450_000
     const val MAX_CHUNKS = 64
+    const val MAX_DECOMPRESSED_BYTES = 32 * 1024 * 1024
+    const val MAX_HOLE_LOOPS = 1_024
+    const val MAX_BAKED_INDICES = 2_000_000
 
     fun encodeToChunks(
         objects: List<CadObjectDescriptor>,
@@ -44,6 +47,9 @@ object CadSceneCodec {
 
     fun decodeFromChunks(chunks: List<String>): List<CadObjectDescriptor> {
         if (chunks.isEmpty()) return emptyList()
+        require(chunks.size <= MAX_CHUNKS) {
+            "Scene exceeds maximum chunk count (${chunks.size}/$MAX_CHUNKS chunks)."
+        }
         val combined = buildString(chunks.sumOf { it.length }) {
             chunks.forEach { append(it) }
         }
@@ -78,11 +84,21 @@ object CadSceneCodec {
             repeat(count) {
                 result.add(readObjectBinary(input, version, depth = 0))
             }
+            val trailingBytes = input.available()
+            require(trailingBytes == 0) {
+                "Unexpected trailing scene data ($trailingBytes bytes)."
+            }
             return result
         }
     }
 
     private fun writeObjectBinary(out: DataOutputStream, obj: CadObjectDescriptor, depth: Int) {
+        require(obj.holeLoops.size <= MAX_HOLE_LOOPS) {
+            "Invalid hole loop count: ${obj.holeLoops.size}"
+        }
+        require(obj.bakedIndices.size <= MAX_BAKED_INDICES) {
+            "Invalid baked index count: ${obj.bakedIndices.size}"
+        }
         out.writeUTF(obj.objId)
         out.writeUTF(obj.name)
         out.writeUTF(obj.kind.id)
@@ -237,9 +253,11 @@ object CadSceneCodec {
         val sketchPoints = readFloatList(input)
         val surfacingData = readFloatList(input)
         val holeCount = input.readInt()
+        require(holeCount in 0..MAX_HOLE_LOOPS) { "Invalid hole loop count: $holeCount" }
         val holeLoops = List(holeCount) { readFloatList(input) }
         val bakedVertices = readFloatList(input)
         val idxCount = input.readInt()
+        require(idxCount in 0..MAX_BAKED_INDICES) { "Invalid baked index count: $idxCount" }
         val bakedIndices = List(idxCount) { input.readInt() }
 
         val sketchConstraints = if (version >= 2) {
@@ -356,7 +374,19 @@ object CadSceneCodec {
 
     private fun gzipDecompress(compressed: ByteArray): ByteArray {
         GZIPInputStream(ByteArrayInputStream(compressed)).use { gz ->
-            return gz.readBytes()
+            val out = ByteArrayOutputStream(min(compressed.size, 64 * 1024))
+            val buffer = ByteArray(8 * 1024)
+            var total = 0
+            while (true) {
+                val read = gz.read(buffer)
+                if (read < 0) break
+                total += read
+                require(total <= MAX_DECOMPRESSED_BYTES) {
+                    "Decompressed scene exceeds $MAX_DECOMPRESSED_BYTES bytes."
+                }
+                out.write(buffer, 0, read)
+            }
+            return out.toByteArray()
         }
     }
 }

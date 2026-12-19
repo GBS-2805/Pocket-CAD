@@ -9,19 +9,26 @@ import com.example.cad.SectionCutter
 import com.example.data.CadKind
 import com.example.data.CadObjectDescriptor
 import com.example.data.CadSceneCodec
+import com.example.data.CloudSceneChunk
 import com.example.data.LocalCadDraft
 import com.example.data.LocalDraftStore
 import com.example.data.MatcapPreset
 import com.example.data.ShadingMode
 import com.example.data.SketchPlane
+import com.example.data.selectDeclaredSceneChunkPayloads
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
 import java.io.File
 import java.nio.file.Files
+import java.util.Base64
+import java.util.zip.GZIPOutputStream
 import kotlin.math.PI
 
 class CadHardeningAndSectionTest {
@@ -179,5 +186,204 @@ class CadHardeningAndSectionTest {
             plane = SketchPlane.XZ,
         )
         assertNotNull("Large-distance camera should still intersect XZ workplane", hit)
+    }
+
+    @Test
+    fun sceneCodec_rejectsOutOfBoundsHoleAndBakedIndexCounts() {
+        for (badHoleCount in listOf(-1, CadSceneCodec.MAX_HOLE_LOOPS + 1)) {
+            val bytes = buildMinimalV1ObjectBinary(holeCount = badHoleCount)
+            val error = assertThrows(IllegalArgumentException::class.java) {
+                CadSceneCodec.deserializeObjectsBinary(bytes)
+            }
+            assertTrue(
+                "Expected hole loop count error, got: ${error.message}",
+                error.message.orEmpty().contains("hole loop count")
+            )
+        }
+        for (badIdxCount in listOf(-1, CadSceneCodec.MAX_BAKED_INDICES + 1)) {
+            val bytes = buildMinimalV1ObjectBinary(idxCount = badIdxCount)
+            val error = assertThrows(IllegalArgumentException::class.java) {
+                CadSceneCodec.deserializeObjectsBinary(bytes)
+            }
+            assertTrue(
+                "Expected baked index count error, got: ${error.message}",
+                error.message.orEmpty().contains("baked index count")
+            )
+        }
+    }
+
+    @Test
+    fun sceneCodec_rejectsCorruptExtraPayloadsAndTooManyChunks() {
+        val box = CadObjectDescriptor(
+            objId = "box_1",
+            name = "Box",
+            kind = CadKind.BOX,
+            width = 3.6f,
+            height = 1.8f,
+            depth = 2.4f,
+        )
+        val tooManyChunks = assertThrows(IllegalArgumentException::class.java) {
+            CadSceneCodec.decodeFromChunks(List(CadSceneCodec.MAX_CHUNKS + 1) { "AAAA" })
+        }
+        assertTrue(tooManyChunks.message.orEmpty().contains("chunk count"))
+
+        assertThrows(IllegalArgumentException::class.java) {
+            CadSceneCodec.decodeFromChunks(listOf("not-base64"))
+        }
+
+        val validBytes = CadSceneCodec.serializeObjectsBinary(listOf(box))
+        val trailingPayload = Base64.getEncoder().encodeToString(
+            gzipBytes(validBytes + byteArrayOf(0x7F, 0x7F, 0x7F, 0x7F))
+        )
+        val trailingError = assertThrows(IllegalArgumentException::class.java) {
+            CadSceneCodec.decodeFromChunks(listOf(trailingPayload))
+        }
+        assertTrue(trailingError.message.orEmpty().contains("trailing scene data"))
+
+        val corruptPayload = Base64.getEncoder().encodeToString(gzipBytes(byteArrayOf(1, 2, 3)))
+        assertThrows(Exception::class.java) {
+            CadSceneCodec.decodeFromChunks(listOf(corruptPayload))
+        }
+    }
+
+    @Test
+    fun sceneCodec_rejectsOversizedDecompressedPayload() {
+        val baos = ByteArrayOutputStream()
+        GZIPOutputStream(baos).use { gz ->
+            val block = ByteArray(64 * 1024)
+            var remaining = CadSceneCodec.MAX_DECOMPRESSED_BYTES + 1
+            while (remaining > 0) {
+                val size = minOf(block.size, remaining)
+                gz.write(block, 0, size)
+                remaining -= size
+            }
+        }
+        val payload = Base64.getEncoder().encodeToString(baos.toByteArray())
+        val error = assertThrows(IllegalArgumentException::class.java) {
+            CadSceneCodec.decodeFromChunks(listOf(payload))
+        }
+        assertTrue(error.message.orEmpty().contains("Decompressed scene exceeds"))
+    }
+
+    @Test
+    fun cloudChunkSelection_decodesOnlyDeclaredChunksAndIgnoresExtraPayloads() {
+        val box = CadObjectDescriptor(
+            objId = "box_1",
+            name = "Box",
+            kind = CadKind.BOX,
+            width = 3f,
+            height = 2f,
+            depth = 1f,
+            bakedVertices = List(3_000) { idx -> (idx % 113) * 0.125f },
+            bakedIndices = List(1_500) { idx -> idx % 500 },
+        )
+        val chunks = CadSceneCodec.encodeToChunks(listOf(box), chunkCharLimit = 1024)
+        assertTrue(chunks.isNotEmpty())
+        val documents = buildList {
+            chunks.forEachIndexed { index, payload ->
+                add(CloudSceneChunk(chunkIndex = index.toLong(), payload = payload))
+            }
+            add(CloudSceneChunk(chunkIndex = chunks.size.toLong(), payload = "EXTRA_PAYLOAD"))
+            add(CloudSceneChunk(chunkIndex = chunks.size.toLong() + 3, payload = null))
+        }.shuffled()
+
+        val selected = selectDeclaredSceneChunkPayloads(chunks.size, documents)
+        assertEquals(chunks, selected)
+        val decoded = CadSceneCodec.decodeFromChunks(selected)
+        assertEquals(1, decoded.size)
+        assertEquals("box_1", decoded.single().objId)
+        assertEquals(3_000, decoded.single().bakedVertices.size)
+    }
+
+    @Test
+    fun cloudChunkSelection_rejectsMissingDuplicateAndCorruptChunks() {
+        val valid = listOf(
+            CloudSceneChunk(chunkIndex = 0L, payload = "AAAA"),
+            CloudSceneChunk(chunkIndex = 1L, payload = "BBBB"),
+        )
+        assertEquals(listOf("AAAA", "BBBB"), selectDeclaredSceneChunkPayloads(2, valid.reversed()))
+        assertEquals(
+            listOf("AAAA"),
+            selectDeclaredSceneChunkPayloads(
+                1,
+                listOf(
+                    CloudSceneChunk(chunkIndex = 0L, payload = "AAAA"),
+                    CloudSceneChunk(chunkIndex = 1L, payload = null),
+                ),
+            ),
+        )
+        assertThrows(IllegalArgumentException::class.java) {
+            selectDeclaredSceneChunkPayloads(2, listOf(CloudSceneChunk(0L, "AAAA")))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            selectDeclaredSceneChunkPayloads(
+                1,
+                listOf(CloudSceneChunk(0L, "AAAA"), CloudSceneChunk(0L, "BBBB")),
+            )
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            selectDeclaredSceneChunkPayloads(1, listOf(CloudSceneChunk(0L, null)))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            selectDeclaredSceneChunkPayloads(1, listOf(CloudSceneChunk(0L, "")))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            selectDeclaredSceneChunkPayloads(1, listOf(CloudSceneChunk(null, "AAAA")))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            selectDeclaredSceneChunkPayloads(1, listOf(CloudSceneChunk(-1L, "AAAA")))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            selectDeclaredSceneChunkPayloads(
+                1,
+                listOf(CloudSceneChunk(CadSceneCodec.MAX_CHUNKS.toLong(), "AAAA")),
+            )
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            selectDeclaredSceneChunkPayloads(0, emptyList())
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            selectDeclaredSceneChunkPayloads(CadSceneCodec.MAX_CHUNKS + 1, emptyList())
+        }
+    }
+
+    private fun gzipBytes(raw: ByteArray): ByteArray {
+        val baos = ByteArrayOutputStream()
+        GZIPOutputStream(baos).use { gz -> gz.write(raw) }
+        return baos.toByteArray()
+    }
+
+    private fun buildMinimalV1ObjectBinary(holeCount: Int = 0, idxCount: Int = 0): ByteArray {
+        val baos = ByteArrayOutputStream()
+        DataOutputStream(baos).use { out ->
+            out.writeInt(0x464D4331)
+            out.writeInt(1) // version 1
+            out.writeInt(1) // one object
+            out.writeUTF("box_1")
+            out.writeUTF("Box")
+            out.writeUTF(CadKind.BOX.id)
+            out.writeBoolean(false) // parentId
+            out.writeBoolean(false) // collapsed
+            repeat(9) { out.writeFloat(0f) } // position, rotation, scale
+            repeat(8) { out.writeFloat(1f) } // dimensions and parameters
+            out.writeUTF("Z") // revolveAxis
+            out.writeUTF("") // sketchText
+            out.writeFloat(4f) // textSizeMm
+            out.writeFloat(1f) // lightIntensity
+            out.writeBoolean(true) // visible
+            out.writeBoolean(false) // locked
+            out.writeLong(0xFF22D3EEL) // colorHex
+            out.writeUTF(SketchPlane.XY.id)
+            out.writeBoolean(false) // customPlaneFrame
+            out.writeInt(0) // sketchPoints
+            out.writeInt(0) // surfacingData
+            out.writeInt(holeCount)
+            if (holeCount == 0) {
+                out.writeInt(0) // bakedVertices
+                out.writeInt(idxCount)
+                repeat(idxCount.coerceIn(0, 16)) { out.writeInt(it) }
+            }
+        }
+        return baos.toByteArray()
     }
 }
