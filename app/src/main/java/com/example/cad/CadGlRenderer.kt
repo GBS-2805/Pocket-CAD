@@ -42,6 +42,8 @@ class CadGlRenderer(
         val sectionEnabled: Boolean = false,
         val sectionAxis: SectionAxis = SectionAxis.Y,
         val sectionOffsetUnits: Float = 0.8f,
+        val isDarkStudio: Boolean = false,
+        val isWideStudio: Boolean = false,
     )
 
     private data class CachedObjectBuffers(
@@ -111,7 +113,7 @@ class CadGlRenderer(
         reportedShaderError = null
         // Old VBO handles belong to the destroyed EGL context; reset cleanly before allocating new ones.
         meshBufferCache.clear()
-        GLES30.glClearColor(0.831f, 0.827f, 0.808f, 1.0f) // #D4D3CE HardwareField
+        GLES30.glClearColor(0.847f, 0.859f, 0.851f, 1.0f) // #D8DBD9 Light Frost canvas
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
         GLES30.glDepthFunc(GLES30.GL_LEQUAL)
         GLES30.glDisable(GLES30.GL_CULL_FACE)
@@ -153,8 +155,17 @@ class CadGlRenderer(
     }
 
     override fun onDrawFrame(gl: GL10?) {
-        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
         val snap = latestSnapshot
+        if (snap.isDarkStudio) {
+            if (snap.isWideStudio) {
+                GLES30.glClearColor(0.106f, 0.133f, 0.161f, 1.0f) // #1B2229 Slate wide studio
+            } else {
+                GLES30.glClearColor(0.055f, 0.067f, 0.082f, 1.0f) // #0E1115 Dark Obsidian studio
+            }
+        } else {
+            GLES30.glClearColor(0.847f, 0.859f, 0.851f, 1.0f) // #D8DBD9 Light Frost studio
+        }
+        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
         if (solidProgram == 0 || lineProgram == 0) return
 
         buildViewAndProjectionMatrices(snap.camera, viewportWidth.toFloat(), viewportHeight.toFloat())
@@ -269,11 +280,11 @@ class CadGlRenderer(
                 val isCutter = obj.objId in cutterSet
                 GLES30.glUniform3f(sBaseColorLoc, baseCol.red, baseCol.green, baseCol.blue)
                 if (isCutter) {
-                    GLES30.glUniform3f(sSelectColorLoc, 0.914f, 0.384f, 0.271f) // SignalCoral
+                    GLES30.glUniform3f(sSelectColorLoc, 1.0f, 0.541f, 0.439f) // Soft Coral #FF8A70
                     GLES30.glUniform1f(sSelectWeightLoc, 0.24f)
                 } else if (isSelected) {
-                    GLES30.glUniform3f(sSelectColorLoc, 0.055f, 0.455f, 0.565f) // BlueprintTeal
-                    GLES30.glUniform1f(sSelectWeightLoc, 0.18f)
+                    GLES30.glUniform3f(sSelectColorLoc, 0.961f, 0.914f, 0.376f) // Selection Yellow #F5E960
+                    GLES30.glUniform1f(sSelectWeightLoc, if (snap.isDarkStudio) 0.14f else 0.12f)
                 } else {
                     GLES30.glUniform3f(sSelectColorLoc, 0f, 0f, 0f)
                     GLES30.glUniform1f(sSelectWeightLoc, 0f)
@@ -316,30 +327,47 @@ class CadGlRenderer(
             val isCutter = obj.objId in cutterSet
             val baseCol = Color(obj.colorHex)
 
+            val dark = snap.isDarkStudio
             when {
                 isCutter -> {
                     GLES30.glLineWidth(3.4f)
-                    GLES30.glUniform4f(lColorLoc, 0.914f, 0.384f, 0.271f, 0.98f)
+                    GLES30.glUniform4f(lColorLoc, 1.0f, 0.541f, 0.439f, 0.98f)
                 }
                 isSelected -> {
-                    GLES30.glLineWidth(3.2f)
-                    GLES30.glUniform4f(lColorLoc, 0.082f, 0.086f, 0.098f, 0.96f)
+                    GLES30.glLineWidth(3.4f)
+                    GLES30.glUniform4f(lColorLoc, 0.961f, 0.914f, 0.376f, 0.98f) // Luminous Rhino yellow
                 }
                 snap.shadingMode == ShadingMode.WIREFRAME -> {
                     GLES30.glLineWidth(2.2f)
-                    GLES30.glUniform4f(lColorLoc, 0.082f, 0.086f, 0.098f, 0.90f)
+                    if (dark) {
+                        GLES30.glUniform4f(lColorLoc, 0.88f, 0.93f, 0.98f, 0.88f)
+                    } else {
+                        GLES30.glUniform4f(lColorLoc, 0.09f, 0.11f, 0.13f, 0.88f)
+                    }
                 }
                 snap.shadingMode == ShadingMode.XRAY -> {
                     GLES30.glLineWidth(1.8f)
-                    GLES30.glUniform4f(lColorLoc, 0.055f, 0.455f, 0.565f, 0.62f)
+                    if (dark) {
+                        GLES30.glUniform4f(lColorLoc, 0.35f, 0.78f, 0.96f, 0.68f)
+                    } else {
+                        GLES30.glUniform4f(lColorLoc, 0.07f, 0.51f, 0.64f, 0.62f)
+                    }
                 }
                 snap.shadingMode == ShadingMode.SHADED -> {
-                    GLES30.glLineWidth(2.4f)
-                    GLES30.glUniform4f(lColorLoc, 0.082f, 0.086f, 0.098f, 0.88f)
+                    GLES30.glLineWidth(2.3f)
+                    if (dark) {
+                        GLES30.glUniform4f(lColorLoc, 0.84f, 0.90f, 0.96f, 0.72f)
+                    } else {
+                        GLES30.glUniform4f(lColorLoc, 0.09f, 0.11f, 0.13f, 0.82f)
+                    }
                 }
                 else -> {
-                    GLES30.glLineWidth(2.0f)
-                    GLES30.glUniform4f(lColorLoc, 0.082f, 0.086f, 0.098f, 0.55f)
+                    GLES30.glLineWidth(1.9f)
+                    if (dark) {
+                        GLES30.glUniform4f(lColorLoc, 0.84f, 0.90f, 0.96f, 0.42f)
+                    } else {
+                        GLES30.glUniform4f(lColorLoc, 0.09f, 0.11f, 0.13f, 0.48f)
+                    }
                 }
             }
 

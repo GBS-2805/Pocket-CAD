@@ -16,6 +16,7 @@ enum class ExportFormat(
     OBJ("obj", "text/plain", "Wavefront OBJ (.obj)", false),
     THREE_MF("3mf", "application/vnd.ms-package.3dmanufacturing-3dmodel+xml", "3MF Manufacturing (.3mf)", true),
     GLB("glb", "model/gltf-binary", "glTF 2.0 Binary (.glb)", true),
+    STEP("stp", "application/step", "STEP AP214 (.stp)", false),
 }
 
 /**

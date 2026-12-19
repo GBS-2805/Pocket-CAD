@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.rounded.RoundedCorner
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Straighten
 import androidx.compose.material.icons.rounded.Timeline
+import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -51,7 +53,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -71,13 +72,7 @@ import com.example.data.SketchConstraintKind
 import com.example.ui.theme.AxisBlue
 import com.example.ui.theme.AxisGreen
 import com.example.ui.theme.AxisRed
-import com.example.ui.theme.BlueprintPeriwinkle
-import com.example.ui.theme.HardwareCard
-import com.example.ui.theme.HardwareHairline
-import com.example.ui.theme.HardwareOutline
-import com.example.ui.theme.HardwareWell
-import com.example.ui.theme.InkPrimary
-import com.example.ui.theme.InkSecondary
+import com.example.ui.theme.LocalFormiaPalette
 import com.example.ui.theme.SignalCoral
 import com.example.ui.theme.SignalLime
 import com.example.viewmodel.CadEditorUiState
@@ -93,7 +88,9 @@ data class NumericEditRequest(
 )
 
 /**
- * Non-scrolling 2x6 CAD Tool Grid + Boolean Quick Strip + Contextual Parameter Deck.
+ * Non-scrolling Spatial CAD Tool Deck + Boolean Quick Strip + Contextual Parameter Inspector.
+ * When [showToolGrid] is false, the 6 core tools live on the floating left vertical tool rail,
+ * so this deck renders the 6 precision solid-modeling tools in a sleek single row.
  */
 @Composable
 fun ToolsDeckContent(
@@ -119,6 +116,8 @@ fun ToolsDeckContent(
     onResetEdgeBevel: () -> Unit,
     supportsEdgeBevel: (CadObjectDescriptor) -> Boolean,
     maxBevelFor: (CadObjectDescriptor) -> Float,
+    onSelectBevelSnapStep: (Float) -> Unit = {},
+    onNudgeEdgeBevel: (Float) -> Unit = {},
     onSelectMeasureMode: (MeasureTargetMode) -> Unit,
     onClearMeasurements: () -> Unit,
     onRequestNumericInput: (NumericEditRequest) -> Unit,
@@ -133,14 +132,22 @@ fun ToolsDeckContent(
     onAddSketchConstraint: (SketchConstraintKind, Int, Int, Float) -> Unit,
     onRemoveSketchConstraint: (String) -> Unit,
     onClearSketchConstraints: () -> Unit,
+    onSpawnNurbsPreset: (com.example.cad.NurbsPreset) -> Unit = {},
+    onConvertSketchToNurbs: () -> Unit = {},
+    onUpdateNurbs: (Boolean, (com.example.cad.NurbsSurfaceSpec) -> com.example.cad.NurbsSurfaceSpec) -> Unit = { _, _ -> },
+    onOpenSketchOffset: () -> Unit = {},
+    onSketchCornerFillet: () -> Unit = {},
+    onAutoConstrainHV: () -> Unit = {},
+    onOpenIsoHole: () -> Unit = {},
+    onCleanupSketch: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val palette = LocalFormiaPalette.current
     Column(
         verticalArrangement = Arrangement.spacedBy(5.dp),
         modifier = modifier.fillMaxSize(),
     ) {
         if (showToolGrid) {
-            // Row 1: Select, Transform & Edge Bevels
             Row(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 modifier = Modifier.fillMaxWidth(),
@@ -149,22 +156,22 @@ fun ToolsDeckContent(
                 HardwarePadButton("MOV", icon = Icons.Rounded.OpenWith, selected = uiState.activeTool == CadTool.MOVE, tag = "tool_move", onClick = { onSelectTool(CadTool.MOVE) }, modifier = Modifier.weight(1f))
                 HardwarePadButton("ROT", icon = Icons.AutoMirrored.Rounded.RotateRight, selected = uiState.activeTool == CadTool.ROTATE, tag = "tool_rotate", onClick = { onSelectTool(CadTool.ROTATE) }, modifier = Modifier.weight(1f))
                 HardwarePadButton("SCL", icon = Icons.Rounded.AspectRatio, selected = uiState.activeTool == CadTool.SCALE, tag = "tool_scale", onClick = { onSelectTool(CadTool.SCALE) }, modifier = Modifier.weight(1f))
-                HardwarePadButton("FIL", icon = Icons.Rounded.RoundedCorner, selected = uiState.activeTool == CadTool.FILLET, tag = "tool_fillet", onClick = { onSelectTool(CadTool.FILLET) }, modifier = Modifier.weight(1f))
-                HardwarePadButton("CHM", icon = Icons.Rounded.ViewInAr, selected = uiState.activeTool == CadTool.CHAMFER, tag = "tool_chamfer", onClick = { onSelectTool(CadTool.CHAMFER) }, modifier = Modifier.weight(1f))
-            }
-
-            // Row 2: Solid Modeling, Curves, Section, Measure
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
                 HardwarePadButton("EXT", icon = Icons.Rounded.Height, selected = uiState.activeTool == CadTool.EXTRUDE, tag = "tool_extrude", onClick = { onSelectTool(CadTool.EXTRUDE) }, modifier = Modifier.weight(1f))
-                HardwarePadButton("REV", icon = Icons.Rounded.Loop, selected = uiState.activeTool == CadTool.REVOLVE, tag = "tool_revolve", onClick = { onSelectTool(CadTool.REVOLVE) }, modifier = Modifier.weight(1f))
-                HardwarePadButton("LFT", icon = Icons.Rounded.Layers, selected = uiState.activeTool == CadTool.LOFT, tag = "tool_loft", onClick = { onSelectTool(CadTool.LOFT) }, modifier = Modifier.weight(1f))
-                HardwarePadButton("SWP", icon = Icons.Rounded.Timeline, selected = uiState.activeTool == CadTool.SWEEP, tag = "tool_sweep", onClick = { onSelectTool(CadTool.SWEEP) }, modifier = Modifier.weight(1f))
-                HardwarePadButton("SEC", icon = Icons.Rounded.ContentCut, selected = uiState.activeTool == CadTool.SECTION, ledColor = if (uiState.sectionEnabled) SignalCoral else null, tag = "tool_section", onClick = { onSelectTool(CadTool.SECTION) }, modifier = Modifier.weight(1f))
                 HardwarePadButton("MEA", icon = Icons.Rounded.Straighten, selected = uiState.activeTool == CadTool.MEASURE, tag = "tool_measure", onClick = { onSelectTool(CadTool.MEASURE) }, modifier = Modifier.weight(1f))
             }
+        }
+
+        // Precision solid modeling & section tools (always 1-tap reachable)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            HardwarePadButton("FIL", icon = Icons.Rounded.RoundedCorner, selected = uiState.activeTool == CadTool.FILLET, tag = "tool_fillet", minHeight = 40.dp, onClick = { onSelectTool(CadTool.FILLET) }, modifier = Modifier.weight(1f))
+            HardwarePadButton("CHM", icon = Icons.Rounded.ViewInAr, selected = uiState.activeTool == CadTool.CHAMFER, tag = "tool_chamfer", minHeight = 40.dp, onClick = { onSelectTool(CadTool.CHAMFER) }, modifier = Modifier.weight(1f))
+            HardwarePadButton("REV", icon = Icons.Rounded.Loop, selected = uiState.activeTool == CadTool.REVOLVE, tag = "tool_revolve", minHeight = 40.dp, onClick = { onSelectTool(CadTool.REVOLVE) }, modifier = Modifier.weight(1f))
+            HardwarePadButton("LFT", icon = Icons.Rounded.Layers, selected = uiState.activeTool == CadTool.LOFT, tag = "tool_loft", minHeight = 40.dp, onClick = { onSelectTool(CadTool.LOFT) }, modifier = Modifier.weight(1f))
+            HardwarePadButton("SWP", icon = Icons.Rounded.Timeline, selected = uiState.activeTool == CadTool.SWEEP, tag = "tool_sweep", minHeight = 40.dp, onClick = { onSelectTool(CadTool.SWEEP) }, modifier = Modifier.weight(1f))
+            HardwarePadButton("SEC", icon = Icons.Rounded.ContentCut, selected = uiState.activeTool == CadTool.SECTION, ledColor = if (uiState.sectionEnabled) SignalCoral else null, tag = "tool_section", minHeight = 40.dp, onClick = { onSelectTool(CadTool.SECTION) }, modifier = Modifier.weight(1f))
         }
 
         // Boolean Quick Strip (non-scrolling)
@@ -179,11 +186,11 @@ fun ToolsDeckContent(
             onCancelPending = onCancelBoolean,
         )
 
-        // Contextual Parameter Plate (non-scrolling)
+        // Contextual Parameter Plate (frosted glass card, zero scroll)
         Surface(
-            shape = RoundedCornerShape(8.dp),
-            color = HardwareCard,
-            border = BorderStroke(1.dp, HardwareHairline),
+            shape = RoundedCornerShape(12.dp),
+            color = palette.glassCard,
+            border = BorderStroke(1.dp, palette.hairline),
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
@@ -205,6 +212,9 @@ fun ToolsDeckContent(
                 onResetEdgeBevel = onResetEdgeBevel,
                 supportsEdgeBevel = supportsEdgeBevel,
                 maxBevelFor = maxBevelFor,
+                onSelectTool = onSelectTool,
+                onSelectBevelSnapStep = onSelectBevelSnapStep,
+                onNudgeEdgeBevel = onNudgeEdgeBevel,
                 onSelectMeasureMode = onSelectMeasureMode,
                 onClearMeasurements = onClearMeasurements,
                 onRequestNumericInput = onRequestNumericInput,
@@ -219,6 +229,14 @@ fun ToolsDeckContent(
                 onAddSketchConstraint = onAddSketchConstraint,
                 onRemoveSketchConstraint = onRemoveSketchConstraint,
                 onClearSketchConstraints = onClearSketchConstraints,
+                onSpawnNurbsPreset = onSpawnNurbsPreset,
+                onConvertSketchToNurbs = onConvertSketchToNurbs,
+                onUpdateNurbs = onUpdateNurbs,
+                onOpenSketchOffset = onOpenSketchOffset,
+                onSketchCornerFillet = onSketchCornerFillet,
+                onAutoConstrainHV = onAutoConstrainHV,
+                onOpenIsoHole = onOpenIsoHole,
+                onCleanupSketch = onCleanupSketch,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -238,6 +256,7 @@ private fun BooleanStripBar(
     onTriggerBoolean: (BooleanOperation) -> Unit,
     onCancelPending: () -> Unit,
 ) {
+    val palette = LocalFormiaPalette.current
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -253,9 +272,9 @@ private fun BooleanStripBar(
         )
         if (isRunning) {
             Surface(
-                shape = RoundedCornerShape(6.dp),
+                shape = RoundedCornerShape(9.dp),
                 color = SignalLime,
-                border = BorderStroke(1.dp, HardwareOutline),
+                border = BorderStroke(1.dp, palette.activeOutline),
                 modifier = Modifier
                     .weight(3.2f)
                     .height(32.dp),
@@ -265,16 +284,16 @@ private fun BooleanStripBar(
                     horizontalArrangement = Arrangement.Center,
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    CircularProgressIndicator(color = InkPrimary, strokeWidth = 2.dp, modifier = Modifier.size(13.dp))
+                    CircularProgressIndicator(color = palette.onAccentLime, strokeWidth = 2.dp, modifier = Modifier.size(13.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("COMPUTING CSG…", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = InkPrimary)
+                    Text("COMPUTING CSG…", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = palette.onAccentLime)
                 }
             }
         } else if (pendingOp != null) {
             Surface(
-                shape = RoundedCornerShape(6.dp),
-                color = SignalCoral.copy(alpha = 0.25f),
-                border = BorderStroke(1.dp, HardwareOutline),
+                shape = RoundedCornerShape(9.dp),
+                color = SignalCoral.copy(alpha = 0.28f),
+                border = BorderStroke(1.dp, SignalCoral),
                 modifier = Modifier
                     .weight(2.4f)
                     .height(32.dp),
@@ -284,7 +303,7 @@ private fun BooleanStripBar(
                         text = "TAP 2ND FOR ${pendingOp.label.uppercase()}",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
-                        color = InkPrimary,
+                        color = palette.inkPrimary,
                         maxLines = 1,
                     )
                 }
@@ -322,7 +341,7 @@ private fun BooleanStripBar(
                 HardwareSegmentChip(
                     label = "A↔B",
                     selected = true,
-                    activeFill = SignalCoral.copy(alpha = 0.26f),
+                    activeFill = SignalCoral,
                     tag = "boolean_swap_button",
                     onClick = onSwapOrder,
                     modifier = Modifier.weight(0.8f),
@@ -350,6 +369,9 @@ private fun ToolParameterInspector(
     onResetEdgeBevel: () -> Unit,
     supportsEdgeBevel: (CadObjectDescriptor) -> Boolean,
     maxBevelFor: (CadObjectDescriptor) -> Float,
+    onSelectTool: (CadTool) -> Unit = {},
+    onSelectBevelSnapStep: (Float) -> Unit = {},
+    onNudgeEdgeBevel: (Float) -> Unit = {},
     onSelectMeasureMode: (MeasureTargetMode) -> Unit,
     onClearMeasurements: () -> Unit,
     onRequestNumericInput: (NumericEditRequest) -> Unit,
@@ -364,8 +386,17 @@ private fun ToolParameterInspector(
     onAddSketchConstraint: (SketchConstraintKind, Int, Int, Float) -> Unit,
     onRemoveSketchConstraint: (String) -> Unit,
     onClearSketchConstraints: () -> Unit,
+    onSpawnNurbsPreset: (com.example.cad.NurbsPreset) -> Unit,
+    onConvertSketchToNurbs: () -> Unit,
+    onUpdateNurbs: (Boolean, (com.example.cad.NurbsSurfaceSpec) -> com.example.cad.NurbsSurfaceSpec) -> Unit,
+    onOpenSketchOffset: () -> Unit = {},
+    onSketchCornerFillet: () -> Unit = {},
+    onAutoConstrainHV: () -> Unit = {},
+    onOpenIsoHole: () -> Unit = {},
+    onCleanupSketch: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val palette = LocalFormiaPalette.current
     val selected = uiState.primarySelected
     val tool = uiState.activeTool
 
@@ -382,9 +413,9 @@ private fun ToolParameterInspector(
                 ) {
                     TransformAxis.entries.forEach { axis ->
                         val activeCol = when (axis) {
-                            TransformAxis.X -> AxisRed.copy(alpha = 0.24f)
-                            TransformAxis.Y -> AxisGreen.copy(alpha = 0.24f)
-                            TransformAxis.Z -> AxisBlue.copy(alpha = 0.24f)
+                            TransformAxis.X -> AxisRed
+                            TransformAxis.Y -> AxisGreen
+                            TransformAxis.Z -> AxisBlue
                             TransformAxis.ALL -> SignalLime
                         }
                         HardwareSegmentChip(
@@ -568,10 +599,53 @@ private fun ToolParameterInspector(
                 } else {
                     val maxB = maxBevelFor(selected)
                     val curVal = if (isFillet) selected.filletRadius else selected.chamferAmount
+                    val stepMm = uiState.bevelSnapStepMm
                     var sliderUndoCaptured by remember(tool, selected.objId) { mutableStateOf(false) }
 
+                    // Mode toggle: FILLET (G1 arc) | CHAMFER (G0 miter) + precision -/+ nudge buttons
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        HardwareSegmentChip(
+                            label = "Fillet",
+                            selected = isFillet,
+                            tag = "bevel_mode_fillet",
+                            contentPadding = PaddingValues(horizontal = 3.dp, vertical = 5.dp),
+                            onClick = { onSelectTool(CadTool.FILLET) },
+                            modifier = Modifier.weight(1.05f),
+                        )
+                        HardwareSegmentChip(
+                            label = "Chamfer",
+                            selected = !isFillet,
+                            tag = "bevel_mode_chamfer",
+                            contentPadding = PaddingValues(horizontal = 3.dp, vertical = 5.dp),
+                            onClick = { onSelectTool(CadTool.CHAMFER) },
+                            modifier = Modifier.weight(1.15f),
+                        )
+                        HardwareSegmentChip(
+                            label = "−",
+                            selected = false,
+                            enabled = curVal > 0.001f,
+                            tag = "bevel_nudge_minus",
+                            contentPadding = PaddingValues(horizontal = 2.dp, vertical = 5.dp),
+                            onClick = { onNudgeEdgeBevel(-stepMm) },
+                            modifier = Modifier.weight(0.55f),
+                        )
+                        HardwareSegmentChip(
+                            label = "+",
+                            selected = false,
+                            enabled = curVal < maxB - 0.001f,
+                            tag = "bevel_nudge_plus",
+                            contentPadding = PaddingValues(horizontal = 2.dp, vertical = 5.dp),
+                            onClick = { onNudgeEdgeBevel(stepMm) },
+                            modifier = Modifier.weight(0.55f),
+                        )
+                    }
+
                     CompactSliderRow(
-                        label = if (isFillet) "FIL" else "CHM",
+                        label = if (isFillet) "R" else "C",
                         valueText = String.format(Locale.US, "%.1fmm", curVal * 10f),
                         sliderValue = curVal.coerceIn(0f, maxB),
                         valueRange = 0f..maxB,
@@ -602,6 +676,7 @@ private fun ToolParameterInspector(
                             )
                         },
                     )
+                    // Step precision selector + reset
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
                         HardwareSegmentChip(
                             label = "0mm",
@@ -610,6 +685,18 @@ private fun ToolParameterInspector(
                             onClick = onResetEdgeBevel,
                             modifier = Modifier.weight(1f),
                         )
+                        listOf(0.1f, 0.5f, 1f).forEach { s ->
+                            val lbl = if (s == 1f) "±1mm" else "±${s}"
+                            HardwareSegmentChip(
+                                label = lbl,
+                                selected = kotlin.math.abs(stepMm - s) < 0.02f,
+                                tag = "bevel_step_${s.toString().replace('.', '_')}",
+                                onClick = { onSelectBevelSnapStep(s) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
                         listOf(1f, 2f, 3.5f, 5f).forEach { mm ->
                             val units = (mm / 10f).coerceAtMost(maxB)
                             val label = if (mm % 1f == 0f) "${mm.toInt()}mm" else "${mm}mm"
@@ -688,14 +775,13 @@ private fun ToolParameterInspector(
                             "Select 2+ sketches or tap LOFT SOLID for sample transition."
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = InkSecondary,
+                        color = palette.inkSecondary,
                         modifier = Modifier.weight(1f),
                     )
                     Button(
                         onClick = onLoft,
-                        colors = ButtonDefaults.buttonColors(containerColor = SignalLime, contentColor = InkPrimary),
-                        border = BorderStroke(1.dp, HardwareOutline),
-                        shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = SignalLime, contentColor = palette.onAccentLime),
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.testTag("apply_loft_button"),
                     ) {
                         Text("LOFT SOLID", fontWeight = FontWeight.Bold)
@@ -712,19 +798,29 @@ private fun ToolParameterInspector(
                     Text(
                         text = "Sweeps active 2D profile along twist-free Bishop frames.",
                         style = MaterialTheme.typography.labelSmall,
-                        color = InkSecondary,
+                        color = palette.inkSecondary,
                         modifier = Modifier.weight(1f),
                     )
                     Button(
                         onClick = onSweep,
-                        colors = ButtonDefaults.buttonColors(containerColor = SignalLime, contentColor = InkPrimary),
-                        border = BorderStroke(1.dp, HardwareOutline),
-                        shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = SignalLime, contentColor = palette.onAccentLime),
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.testTag("apply_sweep_button"),
                     ) {
                         Text("SWEEP RAIL", fontWeight = FontWeight.Bold)
                     }
                 }
+            }
+
+            CadTool.NURBS -> {
+                NurbsInspectorPanel(
+                    selected = selected,
+                    onSpawnPreset = onSpawnNurbsPreset,
+                    onConvertSketchToNurbs = onConvertSketchToNurbs,
+                    onUpdateNurbs = onUpdateNurbs,
+                    onBeginSliderEdit = onBeginSliderEdit,
+                    onCommitSliderEdit = onCommitSliderEdit,
+                )
             }
 
             CadTool.SECTION -> {
@@ -733,7 +829,7 @@ private fun ToolParameterInspector(
                     HardwareSegmentChip(
                         label = if (uiState.sectionEnabled) "CUT ON" else "CUT OFF",
                         selected = uiState.sectionEnabled,
-                        activeFill = SignalCoral.copy(alpha = 0.28f),
+                        activeFill = SignalCoral,
                         tag = "section_panel_toggle",
                         onClick = onToggleSection,
                         modifier = Modifier.weight(1.1f),
@@ -786,7 +882,7 @@ private fun ToolParameterInspector(
                         HardwareSegmentChip(
                             label = "CLR(${uiState.measurePicks.size})",
                             selected = true,
-                            activeFill = SignalCoral.copy(alpha = 0.28f),
+                            activeFill = SignalCoral,
                             tag = "measure_clear_button",
                             onClick = onClearMeasurements,
                             modifier = Modifier.weight(1f),
@@ -826,13 +922,13 @@ private fun ToolParameterInspector(
             }
 
             else -> {
-                // SELECT / Contextual Inspector (zero-scroll)
+                // SELECT / Spatial Dimension & Diagnostics Readout (W / H / D + VOL / MESH)
                 val selectedSketchCount = uiState.selectedSketchIds.size
                 val solidObjs = uiState.selectedSolidIds.mapNotNull { id -> uiState.objects.firstOrNull { it.objId == id } }
 
                 if (selectedSketchCount >= 2) {
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
-                        Text("2D BOOL", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = InkSecondary, modifier = Modifier.align(Alignment.CenterVertically))
+                        Text("2D BOOL", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = palette.inkSecondary, modifier = Modifier.align(Alignment.CenterVertically))
                         BooleanOperation.entries.forEach { op ->
                             HardwareSegmentChip(
                                 label = op.label.uppercase(),
@@ -852,61 +948,66 @@ private fun ToolParameterInspector(
                         HardwareReadoutPill("A", solidObjs.first().name, modifier = Modifier.weight(1f))
                         HardwareReadoutPill("B", if (solidObjs.size == 2) solidObjs[1].name else "+${solidObjs.size - 1}", accent = SignalCoral, modifier = Modifier.weight(1f))
                     }
-                } else {
+                } else if (selected != null) {
+                    val wMm = selected.width * 10f
+                    val hMm = (if (selected.kind.isSketchKind) selected.extrudeHeight else selected.height) * 10f
+                    val dMm = selected.depth * 10f
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            text = selected?.name?.uppercase() ?: "TAP OBJECT IN VIEWFINDER",
+                            text = selected.name.uppercase(),
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
-                            color = InkPrimary,
+                            color = palette.inkPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        if (selected != null) {
-                            Text(
-                                text = String.format(
-                                    Locale.US,
-                                    "%.0f×%.0f×%.0f mm",
-                                    selected.width * 10f,
-                                    (if (selected.kind.isSketchKind) selected.extrudeHeight else selected.height) * 10f,
-                                    selected.depth * 10f,
-                                ),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = InkSecondary,
-                            )
-                        }
+                        HardwareReadoutPill("W", String.format(Locale.US, "%.0f", wMm), accent = AxisRed)
+                        HardwareReadoutPill("H", String.format(Locale.US, "%.0f", hMm), accent = AxisGreen)
+                        HardwareReadoutPill("D", String.format(Locale.US, "%.0f", dMm), accent = AxisBlue)
                     }
+                } else {
+                    Text(
+                        text = "TAP AN OBJECT IN THE VIEWFINDER TO INSPECT",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.inkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
 
                 if (selected != null && selected.kind.isSketchKind && selected.kind != CadKind.SKETCH_TEXT) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+                    val activeEdge = uiState.selectedSketchEdgeIndex
+                    val status = com.example.cad.SketchProEngine.inspectConstraintStatus(selected)
+                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp), modifier = Modifier.fillMaxWidth()) {
                         SketchConstraintKind.entries.forEach { kind ->
                             HardwareSegmentChip(
                                 label = kind.shortBadge,
-                                selected = selected.sketchConstraints.any { it.kind == kind },
+                                selected = selected.sketchConstraints.any { it.kind == kind && (it.edgeA == activeEdge || selected.kind == CadKind.SKETCH_CIRCLE) },
                                 tag = "constraint_${kind.id}",
+                                contentPadding = PaddingValues(horizontal = 2.dp, vertical = 5.dp),
                                 onClick = {
                                     if (kind == SketchConstraintKind.FIXED_LENGTH || kind == SketchConstraintKind.FIXED_RADIUS) {
                                         val defaultMm = if (kind == SketchConstraintKind.FIXED_RADIUS) {
-                                            CadUnits.toMm(selected.radius).coerceAtLeast(5f)
+                                            CadUnits.toMm(selected.radius).coerceAtLeast(1f)
                                         } else {
                                             20f
                                         }
                                         onRequestNumericInput(
                                             NumericEditRequest(
-                                                title = kind.label,
+                                                title = "${kind.label} (E${activeEdge + 1})",
                                                 unit = "mm",
                                                 initialValue = defaultMm,
-                                                onConfirm = { mm -> onAddSketchConstraint(kind, 0, -1, mm) },
+                                                onConfirm = { mm -> onAddSketchConstraint(kind, activeEdge, -1, mm) },
                                             )
                                         )
                                     } else {
-                                        onAddSketchConstraint(kind, 0, -1, 0f)
+                                        onAddSketchConstraint(kind, activeEdge, -1, 0f)
                                     }
                                 },
                                 modifier = Modifier.weight(1f),
@@ -918,9 +1019,22 @@ private fun ToolParameterInspector(
                                 selected = false,
                                 tag = "constraint_clear",
                                 onClick = onClearSketchConstraints,
-                                modifier = Modifier.weight(0.8f),
+                                modifier = Modifier.weight(0.85f),
                             )
                         }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp), modifier = Modifier.fillMaxWidth()) {
+                        HardwareReadoutPill(
+                            label = "E${activeEdge + 1}",
+                            value = status.summaryLabel,
+                            accent = if (status.summaryLabel == "DEFINED") AxisGreen else com.example.ui.theme.PrecisionAmber,
+                            modifier = Modifier.weight(0.95f),
+                        )
+                        HardwareSegmentChip("OFFSET", selected = false, tag = "sketch_pro_offset", onClick = onOpenSketchOffset, modifier = Modifier.weight(1f))
+                        HardwareSegmentChip("FILLET", selected = false, tag = "sketch_pro_fillet", onClick = onSketchCornerFillet, modifier = Modifier.weight(1f))
+                        HardwareSegmentChip("AUTO", selected = false, tag = "sketch_pro_autohv", onClick = onAutoConstrainHV, modifier = Modifier.weight(0.9f))
+                        HardwareSegmentChip("HOLE", selected = false, tag = "sketch_pro_hole", onClick = onOpenIsoHole, modifier = Modifier.weight(0.85f))
+                        HardwareSegmentChip("CLN", selected = false, tag = "sketch_pro_clean", onClick = onCleanupSketch, modifier = Modifier.weight(0.75f))
                     }
                 } else {
                     val diag = uiState.sceneDiagnostics
@@ -931,7 +1045,7 @@ private fun ToolParameterInspector(
                             HardwareSegmentChip(
                                 label = if (selected.parametricSpec != null) "TREE*" else "MODS",
                                 selected = selected.parametricSpec != null,
-                                activeFill = BlueprintPeriwinkle.copy(alpha = 0.22f),
+                                activeFill = palette.accentPeriwinkle,
                                 tag = "open_modifiers_sheet_button",
                                 onClick = onOpenModifiersTab,
                                 modifier = Modifier.weight(0.85f),
@@ -954,39 +1068,40 @@ private fun CompactSliderRow(
     onSliderFinished: () -> Unit,
     onNumericClick: () -> Unit,
 ) {
+    val palette = LocalFormiaPalette.current
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Text(label, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = InkPrimary)
+        Text(label, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = palette.inkPrimary)
         Slider(
             value = sliderValue,
             onValueChange = onSliderChange,
             onValueChangeFinished = onSliderFinished,
             valueRange = valueRange,
             colors = SliderDefaults.colors(
-                thumbColor = InkPrimary,
-                activeTrackColor = SignalLime,
-                inactiveTrackColor = HardwareHairline,
+                thumbColor = palette.accentLime,
+                activeTrackColor = palette.accentLime,
+                inactiveTrackColor = palette.hairline,
             ),
             modifier = Modifier
                 .weight(1f)
                 .height(24.dp),
         )
         Surface(
-            shape = RoundedCornerShape(5.dp),
-            color = HardwareWell,
-            border = BorderStroke(1.dp, HardwareOutline),
+            shape = RoundedCornerShape(8.dp),
+            color = palette.glassWell,
+            border = BorderStroke(1.dp, palette.hairline),
             modifier = Modifier
-                .clip(RoundedCornerShape(5.dp))
+                .clip(RoundedCornerShape(8.dp))
                 .clickable(onClick = onNumericClick),
         ) {
             Text(
                 text = valueText,
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Bold,
-                color = InkPrimary,
+                color = palette.inkPrimary,
                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
             )
         }
@@ -995,6 +1110,7 @@ private fun CompactSliderRow(
 
 @Composable
 private fun CenteredHint(text: String) {
+    val palette = LocalFormiaPalette.current
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier.fillMaxSize(),
@@ -1002,7 +1118,7 @@ private fun CenteredHint(text: String) {
         Text(
             text = text,
             style = MaterialTheme.typography.labelSmall,
-            color = InkSecondary,
+            color = palette.inkSecondary,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
@@ -1015,13 +1131,14 @@ fun NumericInputDialog(
     onDismiss: () -> Unit,
     onApply: (Float) -> Unit,
 ) {
+    val palette = LocalFormiaPalette.current
     var input by remember(request) {
         mutableStateOf(String.format(Locale.US, "%.2f", request.initialValue))
     }
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = HardwareCard,
-        title = { Text(request.title, color = InkPrimary) },
+        containerColor = palette.glassCard,
+        title = { Text(request.title, color = palette.inkPrimary) },
         text = {
             OutlinedTextField(
                 value = input,
@@ -1039,8 +1156,8 @@ fun NumericInputDialog(
                     if (parsed != null) onApply(parsed)
                     onDismiss()
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = SignalLime, contentColor = InkPrimary),
-                border = BorderStroke(1.dp, HardwareOutline),
+                colors = ButtonDefaults.buttonColors(containerColor = SignalLime, contentColor = palette.onAccentLime),
+                shape = RoundedCornerShape(10.dp),
             ) {
                 Text("Apply", fontWeight = FontWeight.Bold)
             }
@@ -1061,7 +1178,10 @@ fun ExportDeckSection(
     diagnostics: KernelMeshDiagnostics,
     onSaveToDevice: (ExportFormat) -> Unit,
     onShareFile: (ExportFormat) -> Unit,
+    onImportMesh: () -> Unit = {},
+    brepStatus: String = "",
 ) {
+    val palette = LocalFormiaPalette.current
     var selectedFormat by remember { mutableStateOf(ExportFormat.STL_BINARY) }
 
     Column(
@@ -1074,7 +1194,7 @@ fun ExportDeckSection(
             HardwareReadoutPill("MESH", if (diagnostics.isWatertight) "SOLID" else "OPEN", accent = if (diagnostics.isWatertight) AxisGreen else SignalCoral, modifier = Modifier.weight(0.9f))
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+        Row(horizontalArrangement = Arrangement.spacedBy(3.dp), modifier = Modifier.fillMaxWidth()) {
             ExportFormat.entries.forEach { fmt ->
                 val short = when (fmt) {
                     ExportFormat.STL_BINARY -> "STL-B"
@@ -1082,11 +1202,14 @@ fun ExportDeckSection(
                     ExportFormat.OBJ -> "OBJ"
                     ExportFormat.THREE_MF -> "3MF"
                     ExportFormat.GLB -> "GLB"
+                    ExportFormat.STEP -> "STEP"
                 }
                 HardwareSegmentChip(
                     label = short,
                     selected = selectedFormat == fmt,
                     activeFill = SignalLime,
+                    tag = "export_format_${fmt.name.lowercase()}",
+                    contentPadding = PaddingValues(horizontal = 2.dp, vertical = 5.dp),
                     onClick = { selectedFormat = fmt },
                     modifier = Modifier.weight(1f),
                 )
@@ -1094,9 +1217,9 @@ fun ExportDeckSection(
         }
 
         Surface(
-            shape = RoundedCornerShape(8.dp),
-            color = HardwareCard,
-            border = BorderStroke(1.dp, HardwareHairline),
+            shape = RoundedCornerShape(12.dp),
+            color = palette.glassCard,
+            border = BorderStroke(1.dp, palette.hairline),
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
@@ -1105,40 +1228,67 @@ fun ExportDeckSection(
                 verticalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.padding(10.dp),
             ) {
-                Text(
-                    text = "${selectedFormat.label.uppercase()} · 1 unit = 10 mm" +
-                        if (selectedFormat == ExportFormat.STL_BINARY) " · ${MeshExporter.expectedBinaryStlBytes(triangleCount)}B" else "",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = InkSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "${selectedFormat.label.uppercase()} · 1u=10mm" +
+                            (if (selectedFormat == ExportFormat.STL_BINARY) " · ${MeshExporter.expectedBinaryStlBytes(triangleCount)}B" else "") +
+                            " · Import STL/OBJ/3MF",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.inkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (brepStatus.isNotBlank() || selectedFormat == ExportFormat.STEP) {
+                        Text(
+                            text = brepStatus.ifBlank { "STEP exports exact analytic/NURBS B-Rep solids" },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = if (brepStatus.startsWith("B-Rep")) AxisGreen else palette.inkMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("export_brep_status"),
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(
                         onClick = { onSaveToDevice(selectedFormat) },
-                        colors = ButtonDefaults.buttonColors(containerColor = SignalLime, contentColor = InkPrimary),
-                        border = BorderStroke(1.dp, HardwareOutline),
-                        shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = SignalLime, contentColor = palette.onAccentLime),
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
-                            .weight(1f)
-                            .height(38.dp)
+                            .weight(1.1f)
+                            .height(48.dp)
                             .testTag("export_save_${selectedFormat.name.lowercase()}"),
                     ) {
-                        Icon(Icons.Rounded.Download, null, modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text("SAVE .${selectedFormat.extension.uppercase()}", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                        Icon(Icons.Rounded.Download, contentDescription = "Save export", modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("SAVE .${selectedFormat.extension.uppercase()}", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1)
                     }
                     OutlinedButton(
                         onClick = { onShareFile(selectedFormat) },
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, HardwareOutline),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, palette.hairline),
+                        modifier = Modifier
+                            .weight(0.85f)
+                            .height(48.dp)
+                            .testTag("export_share_button"),
+                    ) {
+                        Icon(Icons.Rounded.Share, contentDescription = "Share export", tint = palette.inkPrimary, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("SHARE", style = MaterialTheme.typography.labelSmall, color = palette.inkPrimary, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = onImportMesh,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, palette.activeOutline.copy(alpha = 0.45f)),
                         modifier = Modifier
                             .weight(0.9f)
-                            .height(38.dp),
+                            .height(48.dp)
+                            .testTag("import_mesh_button"),
                     ) {
-                        Icon(Icons.Rounded.Share, null, tint = InkPrimary, modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text("SHARE", style = MaterialTheme.typography.labelSmall, color = InkPrimary)
+                        Icon(Icons.Rounded.Upload, contentDescription = "Import STL, OBJ, or 3MF mesh", tint = palette.inkPrimary, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("IMPORT", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = palette.inkPrimary, maxLines = 1)
                     }
                 }
             }

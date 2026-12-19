@@ -75,6 +75,7 @@ enum class CadKind(val id: String, val label: String, val isSketchKind: Boolean)
     REVOLVE("REVOLVE", "Revolved Solid", false),
     LOFT("LOFT", "Lofted Solid", false),
     SWEEP("SWEEP", "Swept Solid", false),
+    NURBS_SURFACE("NURBS_SURFACE", "NURBS Surface", false),
     CSG_RESULT("CSG_RESULT", "Boolean Solid", false),
     LIGHT("LIGHT", "Point Light", false),
     GROUP("GROUP", "Group", false);
@@ -228,6 +229,7 @@ enum class SketchConstraintKind(
 ) {
     HORIZONTAL("horizontal", "Horizontal", "H"),
     VERTICAL("vertical", "Vertical", "V"),
+    PARALLEL("parallel", "Parallel", "∥"),
     EQUAL_LENGTH("equal_length", "Equal Length", "="),
     PERPENDICULAR("perpendicular", "Perpendicular", "⊥"),
     CONCENTRIC("concentric", "Concentric", "◎"),
@@ -285,7 +287,12 @@ enum class FeatureOpKind(val id: String, val label: String) {
     PATTERN_CIRCULAR("pattern_circular", "Circular Pattern"),
     PLANAR_SPLIT("planar_split", "Planar Split"),
     SMOOTH_REFINE("smooth_refine", "Smooth / Refine"),
-    CONVEX_HULL("convex_hull", "Convex Hull");
+    CONVEX_HULL("convex_hull", "Convex Hull"),
+    SKETCH_REVOLVE("sketch_revolve", "Sketch Revolve"),
+    SKETCH_LOFT("sketch_loft", "Sketch Loft"),
+    SKETCH_SWEEP("sketch_sweep", "Sketch Sweep"),
+    SKETCH_EXTRUDE("sketch_extrude", "Sketch Extrude"),
+    SKETCH_NURBS("sketch_nurbs", "Sketch NURBS");
 
     companion object {
         fun fromId(raw: String?): FeatureOpKind? =

@@ -79,6 +79,7 @@ object MeshBuilder {
             CadKind.REVOLVE -> SurfacingBuilders.buildRevolveMesh(obj)
             CadKind.LOFT -> SurfacingBuilders.buildLoftMesh(obj)
             CadKind.SWEEP -> SurfacingBuilders.buildSweepMesh(obj)
+            CadKind.NURBS_SURFACE -> NurbsEngine.buildSurfaceMesh(obj)
             CadKind.CSG_RESULT -> buildFromBaked(obj)
             CadKind.LIGHT -> {
                 val r = 0.28f
@@ -190,8 +191,8 @@ object MeshBuilder {
             return buildPlainBox(hx, hy, hz)
         }
 
-        // Subdivide each axis into 4 segments when filleted, or 2 segments when chamfered
-        val segsPerCorner = if (fillet > chamfer) 3 else 1
+        // Subdivide each corner into 5 smooth arc segments when filleted, or 1 crisp planar segment when chamfered
+        val segsPerCorner = if (fillet > chamfer) 5 else 1
         val innerX = hx - bevel
         val innerY = hy - bevel
         val innerZ = hz - bevel
@@ -240,12 +241,10 @@ object MeshBuilder {
                 val len = delta.length()
                 if (len > 1e-5f) clamped + delta * (bevel / len) else raw
             } else {
-                // Crisp planar chamfer (L1/octahedral norm projection on corner delta)
+                // Exact 45° planar chamfer (L1 norm projection: |dx| + |dy| + |dz| = bevel)
                 val norm = abs(delta.x) + abs(delta.y) + abs(delta.z)
                 if (norm > 1e-5f) {
-                    val maxComp = max(abs(delta.x), max(abs(delta.y), abs(delta.z)))
-                    val blend = (maxComp + norm) * 0.5f
-                    clamped + delta * (bevel / max(1e-5f, blend))
+                    clamped + delta * (bevel / norm)
                 } else {
                     raw
                 }
@@ -403,7 +402,7 @@ object MeshBuilder {
 
         val rings = mutableListOf<Pair<Float, Float>>()
         if (fillet > chamfer) {
-            val arcSteps = 4
+            val arcSteps = 8
             for (i in 0..arcSteps) {
                 val a = (i.toFloat() / arcSteps) * (PI.toFloat() * 0.5f)
                 val r = (radius - bevel) + sin(a) * bevel

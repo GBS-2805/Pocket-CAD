@@ -25,12 +25,7 @@ import com.example.data.CloudSyncConflict
 import com.example.ui.theme.AxisGreen
 import com.example.ui.theme.AxisRed
 import com.example.ui.theme.BlueprintAmber
-import com.example.ui.theme.HardwareCard
-import com.example.ui.theme.HardwareHairline
-import com.example.ui.theme.HardwareOutline
-import com.example.ui.theme.HardwareWell
-import com.example.ui.theme.InkPrimary
-import com.example.ui.theme.InkSecondary
+import com.example.ui.theme.LocalFormiaPalette
 import com.example.ui.theme.SignalLime
 
 @Composable
@@ -40,13 +35,14 @@ fun CloudConflictDialog(
     onLoadCloud: () -> Unit,
     onMergeBoth: () -> Unit,
 ) {
+    val palette = LocalFormiaPalette.current
     AlertDialog(
         onDismissRequest = {},
-        containerColor = HardwareCard,
+        containerColor = palette.glassCard,
         title = {
             Text(
                 text = "Cloud Sync Conflict",
-                color = InkPrimary,
+                color = palette.inkPrimary,
                 fontWeight = FontWeight.Bold,
             )
         },
@@ -58,7 +54,7 @@ fun CloudConflictDialog(
                 Text(
                     text = "A newer cloud revision arrived while your device has unsaved local edits.",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = InkSecondary,
+                    color = palette.inkSecondary,
                 )
 
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -69,9 +65,9 @@ fun CloudConflictDialog(
 
                 if (conflict.totalChanges > 0) {
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = HardwareWell,
-                        border = BorderStroke(1.dp, HardwareHairline),
+                        shape = RoundedCornerShape(10.dp),
+                        color = palette.glassWell,
+                        border = BorderStroke(1.dp, palette.hairline),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(
@@ -85,7 +81,7 @@ fun CloudConflictDialog(
                                 Text("~ Both: ${obj.name}", style = MaterialTheme.typography.labelSmall, color = BlueprintAmber)
                             }
                             conflict.removedInCloud.take(2).forEach { obj ->
-                                Text("- Local: ${obj.name}", style = MaterialTheme.typography.labelSmall, color = InkPrimary)
+                                Text("- Local: ${obj.name}", style = MaterialTheme.typography.labelSmall, color = palette.inkPrimary)
                             }
                         }
                     }
@@ -95,9 +91,9 @@ fun CloudConflictDialog(
                     onClick = onMergeBoth,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = SignalLime,
-                        contentColor = InkPrimary,
+                        contentColor = palette.onAccentLime,
                     ),
-                    border = BorderStroke(1.dp, HardwareOutline),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("conflict_merge_both_button"),
@@ -106,11 +102,13 @@ fun CloudConflictDialog(
                 }
                 OutlinedButton(
                     onClick = onLoadCloud,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, palette.hairline),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("conflict_load_cloud_button"),
                 ) {
-                    Text("Load Cloud Revision", color = InkPrimary)
+                    Text("Load Cloud Revision", color = palette.inkPrimary)
                 }
             }
         },
@@ -119,7 +117,7 @@ fun CloudConflictDialog(
                 onClick = onKeepLocal,
                 modifier = Modifier.testTag("conflict_keep_local_button"),
             ) {
-                Text("Keep Local", color = InkPrimary, fontWeight = FontWeight.Bold)
+                Text("Keep Local", color = palette.inkPrimary, fontWeight = FontWeight.Bold)
             }
         },
     )
@@ -131,10 +129,11 @@ private fun DiffStatBadge(
     count: Int,
     accent: Color,
 ) {
+    val palette = LocalFormiaPalette.current
     Surface(
-        shape = RoundedCornerShape(6.dp),
-        color = HardwareWell,
-        border = BorderStroke(1.dp, HardwareHairline),
+        shape = RoundedCornerShape(8.dp),
+        color = palette.glassWell,
+        border = BorderStroke(1.dp, palette.hairline),
     ) {
         Text(
             text = "$label:$count",

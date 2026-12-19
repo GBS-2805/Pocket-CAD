@@ -21,7 +21,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -72,15 +71,7 @@ import com.example.cad.OutlinerRow
 import com.example.cad.SceneHierarchy
 import com.example.data.CadKind
 import com.example.data.CadObjectDescriptor
-import com.example.ui.theme.BlueprintPeriwinkle
-import com.example.ui.theme.BlueprintTeal
-import com.example.ui.theme.HardwareCard
-import com.example.ui.theme.HardwareHairline
-import com.example.ui.theme.HardwareOutline
-import com.example.ui.theme.HardwareWell
-import com.example.ui.theme.InkMuted
-import com.example.ui.theme.InkPrimary
-import com.example.ui.theme.InkSecondary
+import com.example.ui.theme.LocalFormiaPalette
 import com.example.ui.theme.SignalCoral
 import com.example.ui.theme.SignalLime
 import java.util.Locale
@@ -107,8 +98,10 @@ fun OutlinerDeckContent(
     onBeginLightSliderEdit: () -> Unit = {},
     onCommitLightSliderEdit: () -> Unit = {},
     rowsPerPage: Int = 3,
+    showInlineRename: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
+    val palette = LocalFormiaPalette.current
     var activeFilter by remember { mutableStateOf(OutlinerFilter.ALL) }
     var pageIndex by remember { mutableIntStateOf(0) }
     var renameTarget by remember { mutableStateOf<CadObjectDescriptor?>(null) }
@@ -117,11 +110,11 @@ fun OutlinerDeckContent(
     val paletteColors = remember {
         listOf(
             0xFF94A3B8L,
-            0xFF5D57D6L,
-            0xFF0E7490L,
-            0xFFD6F345L,
-            0xFFE96245L,
-            0xFF1E8E3EL,
+            0xFF6B66E6L,
+            0xFF1282A2L,
+            0xFFD8F768L,
+            0xFFFF8A70L,
+            0xFF28A745L,
         )
     }
 
@@ -144,7 +137,7 @@ fun OutlinerDeckContent(
             .fillMaxSize()
             .testTag("scene_outliner_panel"),
     ) {
-        // Header Controls: Actions + Filters (non-scrolling)
+        // Header Controls: Actions
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -200,12 +193,12 @@ fun OutlinerDeckContent(
             }
         }
 
-        // Selected item swatch & Lux bar
+        // Selected item color swatch & light intensity bar
         if (primarySelected != null) {
             Surface(
-                shape = RoundedCornerShape(6.dp),
-                color = HardwareWell,
-                border = BorderStroke(1.dp, HardwareHairline),
+                shape = RoundedCornerShape(10.dp),
+                color = palette.glassWell,
+                border = BorderStroke(1.dp, palette.hairline),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(
@@ -228,7 +221,7 @@ fun OutlinerDeckContent(
                                         .align(Alignment.Center)
                                         .size(6.dp)
                                         .clip(CircleShape)
-                                        .background(InkPrimary),
+                                        .background(palette.onAccentLime),
                                 )
                             }
                         }
@@ -250,9 +243,9 @@ fun OutlinerDeckContent(
                             },
                             valueRange = 0.2f..2.5f,
                             colors = SliderDefaults.colors(
-                                thumbColor = InkPrimary,
+                                thumbColor = SignalCoral,
                                 activeTrackColor = SignalCoral,
-                                inactiveTrackColor = HardwareHairline,
+                                inactiveTrackColor = palette.hairline,
                             ),
                             modifier = Modifier
                                 .weight(1f)
@@ -263,11 +256,11 @@ fun OutlinerDeckContent(
                     }
                     if (primarySelected.kind != CadKind.GROUP) {
                         Surface(
-                            shape = RoundedCornerShape(5.dp),
-                            color = HardwareCard,
-                            border = BorderStroke(1.dp, HardwareHairline),
+                            shape = RoundedCornerShape(7.dp),
+                            color = palette.glassCard,
+                            border = BorderStroke(1.dp, palette.hairline),
                             modifier = Modifier
-                                .clip(RoundedCornerShape(5.dp))
+                                .clip(RoundedCornerShape(7.dp))
                                 .clickable(onClick = onDuplicateSelected),
                         ) {
                             Row(
@@ -278,10 +271,10 @@ fun OutlinerDeckContent(
                                 Icon(
                                     Icons.Rounded.ContentCopy,
                                     contentDescription = "Duplicate selected",
-                                    tint = InkPrimary,
+                                    tint = palette.inkPrimary,
                                     modifier = Modifier.size(12.dp),
                                 )
-                                Text("DUP", style = MaterialTheme.typography.labelSmall, color = InkPrimary)
+                                Text("DUP", style = MaterialTheme.typography.labelSmall, color = palette.inkPrimary)
                             }
                         }
                     }
@@ -289,7 +282,7 @@ fun OutlinerDeckContent(
             }
         }
 
-        // Paginated Hierarchy Rows (no scroll)
+        // Paginated Hierarchy Rows (zero scroll)
         Column(
             verticalArrangement = Arrangement.spacedBy(4.dp),
             modifier = Modifier
@@ -304,7 +297,7 @@ fun OutlinerDeckContent(
                     Text(
                         text = if (objects.isEmpty()) "Scene is empty — open ADD tab" else "No ${activeFilter.label.lowercase()}",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = InkSecondary,
+                        color = palette.inkSecondary,
                     )
                 }
             } else {
@@ -312,6 +305,7 @@ fun OutlinerDeckContent(
                     OutlinerTreeRow(
                         row = row,
                         isSelected = row.obj.objId in selectedIds,
+                        showInlineRename = showInlineRename,
                         onSelect = { onSelectObject(row.obj.objId, multiSelectMode) },
                         onToggleExpand = { onToggleGroupExpanded(row.obj.objId) },
                         onToggleVisibility = { onToggleVisibility(row.obj.objId) },
@@ -337,8 +331,8 @@ fun OutlinerDeckContent(
         var text by remember(target.objId) { mutableStateOf(target.name) }
         AlertDialog(
             onDismissRequest = { renameTarget = null },
-            containerColor = HardwareCard,
-            title = { Text("Rename ${target.kind.label}", color = InkPrimary) },
+            containerColor = palette.glassCard,
+            title = { Text("Rename ${target.kind.label}", color = palette.inkPrimary) },
             text = {
                 OutlinedTextField(
                     value = text,
@@ -357,8 +351,9 @@ fun OutlinerDeckContent(
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = SignalLime,
-                        contentColor = InkPrimary,
+                        contentColor = palette.onAccentLime,
                     ),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.testTag("outliner_rename_confirm"),
                 ) {
                     Text("Save", fontWeight = FontWeight.Bold)
@@ -384,18 +379,19 @@ fun OutlinerDeckContent(
 
         AlertDialog(
             onDismissRequest = { reparentTarget = null },
-            containerColor = HardwareCard,
-            title = { Text("Move \"${target.name}\"", color = InkPrimary) },
+            containerColor = palette.glassCard,
+            title = { Text("Move \"${target.name}\"", color = palette.inkPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val rootSelected = target.parentId == null
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (target.parentId == null) SignalLime else HardwareWell,
-                        border = BorderStroke(1.dp, if (target.parentId == null) HardwareOutline else HardwareHairline),
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (rootSelected) SignalLime else palette.glassWell,
+                        border = BorderStroke(1.dp, if (rootSelected) SignalLime else palette.hairline),
                         modifier = Modifier
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 44.dp)
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .clickable {
                                 onMoveToGroup(target.objId, null)
                                 reparentTarget = null
@@ -409,7 +405,7 @@ fun OutlinerDeckContent(
                                 text = "Scene Root (Top Level)",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
-                                color = InkPrimary,
+                                color = if (rootSelected) palette.onAccentLime else palette.inkPrimary,
                             )
                         }
                     }
@@ -418,19 +414,19 @@ fun OutlinerDeckContent(
                         Text(
                             text = "No groups available. Tap +GRP first.",
                             style = MaterialTheme.typography.labelSmall,
-                            color = InkSecondary,
+                            color = palette.inkSecondary,
                         )
                     } else {
                         shownGroups.forEach { grp ->
                             val isCurrent = target.parentId == grp.objId
                             Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (isCurrent) SignalLime else HardwareWell,
-                                border = BorderStroke(1.dp, if (isCurrent) HardwareOutline else HardwareHairline),
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isCurrent) SignalLime else palette.glassWell,
+                                border = BorderStroke(1.dp, if (isCurrent) SignalLime else palette.hairline),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .defaultMinSize(minHeight = 44.dp)
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(RoundedCornerShape(10.dp))
                                     .clickable {
                                         onMoveToGroup(target.objId, grp.objId)
                                         reparentTarget = null
@@ -440,9 +436,10 @@ fun OutlinerDeckContent(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                 ) {
-                                    Icon(Icons.Rounded.Folder, null, tint = InkPrimary, modifier = Modifier.size(16.dp))
+                                    val rowFg = if (isCurrent) palette.onAccentLime else palette.inkPrimary
+                                    Icon(Icons.Rounded.Folder, null, tint = rowFg, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text(grp.name, style = MaterialTheme.typography.bodyMedium, color = InkPrimary)
+                                    Text(grp.name, style = MaterialTheme.typography.bodyMedium, color = rowFg)
                                 }
                             }
                         }
@@ -469,6 +466,7 @@ fun OutlinerDeckContent(
 private fun OutlinerTreeRow(
     row: OutlinerRow,
     isSelected: Boolean,
+    showInlineRename: Boolean,
     onSelect: () -> Unit,
     onToggleExpand: () -> Unit,
     onToggleVisibility: () -> Unit,
@@ -477,23 +475,26 @@ private fun OutlinerTreeRow(
     onMoveToGroup: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    val palette = LocalFormiaPalette.current
     val obj = row.obj
     var menuExpanded by remember { mutableStateOf(false) }
 
     val badgeTint = when (obj.kind) {
-        CadKind.GROUP -> BlueprintPeriwinkle
+        CadKind.GROUP -> palette.accentPeriwinkle
         CadKind.LIGHT -> SignalCoral
-        else -> BlueprintTeal
+        else -> palette.accentTeal
     }
+    val rowInk = if (isSelected) palette.onAccentLime else palette.inkPrimary
+    val rowSubInk = if (isSelected) palette.onAccentLime.copy(alpha = 0.78f) else palette.inkSecondary
 
     Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = if (isSelected) SignalLime else HardwareCard,
-        border = BorderStroke(1.dp, if (isSelected) HardwareOutline else HardwareHairline),
+        shape = RoundedCornerShape(11.dp),
+        color = if (isSelected) SignalLime else palette.glassCard,
+        border = BorderStroke(1.dp, if (isSelected) palette.activeOutline else palette.hairline),
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = (row.depth * 10).coerceAtMost(24).dp)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(11.dp))
             .clickable(onClick = onSelect)
             .testTag("outliner_row_${obj.objId}"),
     ) {
@@ -504,23 +505,21 @@ private fun OutlinerTreeRow(
             if (obj.kind == CadKind.GROUP) {
                 IconButton(
                     onClick = onToggleExpand,
-                    modifier = Modifier
-                        .size(28.dp)
-                        .testTag("outliner_group_toggle_${obj.objId}"),
+                    modifier = Modifier.testTag("outliner_group_toggle_${obj.objId}"),
                 ) {
                     Icon(
                         imageVector = if (obj.collapsed) Icons.Rounded.ChevronRight else Icons.Rounded.ExpandMore,
                         contentDescription = stringResource(R.string.cd_toggle_group_expand),
-                        tint = InkPrimary,
-                        modifier = Modifier.size(16.dp),
+                        tint = rowInk,
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }
 
             Surface(
-                shape = RoundedCornerShape(5.dp),
-                color = if (isSelected) InkPrimary else badgeTint.copy(alpha = 0.14f),
-                border = BorderStroke(1.dp, if (isSelected) InkPrimary else badgeTint.copy(alpha = 0.45f)),
+                shape = RoundedCornerShape(7.dp),
+                color = if (isSelected) palette.onAccentLime else badgeTint.copy(alpha = 0.16f),
+                border = BorderStroke(1.dp, if (isSelected) palette.onAccentLime else badgeTint.copy(alpha = 0.45f)),
                 modifier = Modifier.size(22.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -547,7 +546,7 @@ private fun OutlinerTreeRow(
                     text = obj.name,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
-                    color = if (row.effectiveVisible) InkPrimary else InkMuted,
+                    color = if (row.effectiveVisible) rowInk else palette.inkMuted,
                     textDecoration = if (row.effectiveVisible) TextDecoration.None else TextDecoration.LineThrough,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -560,7 +559,7 @@ private fun OutlinerTreeRow(
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (isSelected) InkPrimary.copy(alpha = 0.78f) else InkSecondary,
+                    color = rowSubInk,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -568,51 +567,47 @@ private fun OutlinerTreeRow(
 
             IconButton(
                 onClick = onToggleVisibility,
-                modifier = Modifier
-                    .size(32.dp)
-                    .testTag("outliner_visibility_${obj.objId}"),
+                modifier = Modifier.testTag("outliner_visibility_${obj.objId}"),
             ) {
                 Icon(
                     imageVector = if (obj.visible) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
                     contentDescription = stringResource(R.string.cd_toggle_visibility),
-                    tint = if (!obj.visible) InkMuted else InkPrimary,
-                    modifier = Modifier.size(15.dp),
+                    tint = if (!obj.visible) palette.inkMuted else rowInk,
+                    modifier = Modifier.size(18.dp),
                 )
             }
 
-            IconButton(
-                onClick = onRename,
-                modifier = Modifier
-                    .size(30.dp)
-                    .testTag("outliner_rename_${obj.objId}"),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.DriveFileRenameOutline,
-                    contentDescription = stringResource(R.string.cd_rename_object),
-                    tint = InkSecondary,
-                    modifier = Modifier.size(14.dp),
-                )
+            if (showInlineRename) {
+                IconButton(
+                    onClick = onRename,
+                    modifier = Modifier.testTag("outliner_rename_${obj.objId}"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DriveFileRenameOutline,
+                        contentDescription = stringResource(R.string.cd_rename_object),
+                        tint = rowSubInk,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
 
             Box {
                 IconButton(
                     onClick = { menuExpanded = true },
-                    modifier = Modifier
-                        .size(30.dp)
-                        .testTag("outliner_more_${obj.objId}"),
+                    modifier = Modifier.testTag("outliner_more_${obj.objId}"),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.MoreVert,
                         contentDescription = stringResource(R.string.cd_more_object_actions),
-                        tint = InkSecondary,
-                        modifier = Modifier.size(14.dp),
+                        tint = rowSubInk,
+                        modifier = Modifier.size(18.dp),
                     )
                 }
 
                 DropdownMenu(
                     expanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false },
-                    containerColor = HardwareCard,
+                    containerColor = palette.glassCard,
                 ) {
                     DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Rounded.DriveFileRenameOutline, null) },

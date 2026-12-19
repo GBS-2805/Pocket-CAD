@@ -58,13 +58,7 @@ import com.example.cad.KernelMeshDiagnostics
 import com.example.data.CadProject
 import com.example.data.StarterScenes
 import com.example.ui.theme.AxisGreen
-import com.example.ui.theme.BlueprintPeriwinkle
-import com.example.ui.theme.HardwareCard
-import com.example.ui.theme.HardwareHairline
-import com.example.ui.theme.HardwareOutline
-import com.example.ui.theme.HardwareWell
-import com.example.ui.theme.InkPrimary
-import com.example.ui.theme.InkSecondary
+import com.example.ui.theme.LocalFormiaPalette
 import com.example.ui.theme.SignalCoral
 import com.example.ui.theme.SignalLime
 import com.example.viewmodel.CadTool
@@ -97,8 +91,11 @@ fun StudioDeckContent(
     onSaveToDevice: (ExportFormat) -> Unit,
     onShareFile: (ExportFormat) -> Unit,
     onJumpToTool: (CadTool) -> Unit,
+    onImportMesh: () -> Unit = {},
+    brepStatus: String = "",
     modifier: Modifier = Modifier,
 ) {
+    val palette = LocalFormiaPalette.current
     Column(
         verticalArrangement = Arrangement.spacedBy(5.dp),
         modifier = modifier.fillMaxSize(),
@@ -112,7 +109,7 @@ fun StudioDeckContent(
                 HardwareSegmentChip(
                     label = tab.label,
                     selected = subTab == tab,
-                    activeFill = if (tab == StudioSubTab.CLOUD && isCloudMode) BlueprintPeriwinkle.copy(alpha = 0.25f) else SignalLime,
+                    activeFill = if (tab == StudioSubTab.CLOUD && isCloudMode) palette.accentPeriwinkle else SignalLime,
                     tag = "studio_subtab_${tab.name.lowercase()}",
                     onClick = { onSelectSubTab(tab) },
                     modifier = Modifier.weight(1f),
@@ -137,6 +134,8 @@ fun StudioDeckContent(
                     diagnostics = diagnostics,
                     onSaveToDevice = onSaveToDevice,
                     onShareFile = onShareFile,
+                    onImportMesh = onImportMesh,
+                    brepStatus = brepStatus,
                 )
                 StudioSubTab.CLOUD -> CloudAccountSection(
                     isCloudMode = isCloudMode,
@@ -156,6 +155,7 @@ private fun ScenesManagerSection(
     activeProjectId: String,
     onSelectProject: (String) -> Unit,
 ) {
+    val palette = LocalFormiaPalette.current
     val projectsState by viewModel.projectsState.collectAsStateWithLifecycle()
     val isCreating by viewModel.isCreating.collectAsStateWithLifecycle()
     var showSamples by remember { mutableStateOf(false) }
@@ -192,7 +192,7 @@ private fun ScenesManagerSection(
             HardwareSegmentChip(
                 label = if (showSamples) "MY SCENES" else "SAMPLES",
                 selected = showSamples,
-                activeFill = BlueprintPeriwinkle.copy(alpha = 0.25f),
+                activeFill = palette.accentPeriwinkle,
                 onClick = { showSamples = !showSamples },
                 modifier = Modifier.weight(1f),
             )
@@ -211,12 +211,12 @@ private fun ScenesManagerSection(
             ) {
                 shown.forEach { sample ->
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = HardwareCard,
-                        border = BorderStroke(1.dp, HardwareHairline),
+                        shape = RoundedCornerShape(11.dp),
+                        color = palette.glassCard,
+                        border = BorderStroke(1.dp, palette.hairline),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(11.dp))
                             .clickable(enabled = !isCreating) {
                                 viewModel.createFromSampleTemplate(sample) { newId ->
                                     showSamples = false
@@ -228,36 +228,35 @@ private fun ScenesManagerSection(
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = sample.title.uppercase(),
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = InkPrimary,
+                                    color = palette.inkPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
                                     text = "${sample.subtitle} · ${sample.matcapPreset.label}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = InkSecondary,
+                                    color = palette.inkSecondary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
                             Surface(
-                                shape = RoundedCornerShape(5.dp),
+                                shape = RoundedCornerShape(7.dp),
                                 color = SignalLime,
-                                border = BorderStroke(1.dp, HardwareOutline),
                             ) {
                                 Text(
                                     text = "LOAD",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = InkPrimary,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                    color = palette.onAccentLime,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                 )
                             }
                         }
@@ -276,7 +275,7 @@ private fun ScenesManagerSection(
             when (val state = projectsState) {
                 is UiState.Loading -> {
                     Box(contentAlignment = Alignment.Center, modifier = Modifier.weight(1f).fillMaxWidth()) {
-                        CircularProgressIndicator(color = InkPrimary, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                        CircularProgressIndicator(color = palette.inkPrimary, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
                     }
                 }
                 is UiState.Error -> {
@@ -301,13 +300,15 @@ private fun ScenesManagerSection(
                         shown.forEach { project ->
                             val isActive = project.id == activeProjectId
                             val awaitingDelete = deleteConfirmId == project.id
+                            val fg = if (isActive) palette.onAccentLime else palette.inkPrimary
+                            val subFg = if (isActive) palette.onAccentLime.copy(alpha = 0.78f) else palette.inkSecondary
                             Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (isActive) SignalLime else HardwareCard,
-                                border = BorderStroke(1.dp, if (isActive) HardwareOutline else HardwareHairline),
+                                shape = RoundedCornerShape(11.dp),
+                                color = if (isActive) SignalLime else palette.glassCard,
+                                border = BorderStroke(1.dp, if (isActive) palette.activeOutline else palette.hairline),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(RoundedCornerShape(11.dp))
                                     .clickable {
                                         deleteConfirmId = null
                                         onSelectProject(project.id)
@@ -323,7 +324,7 @@ private fun ScenesManagerSection(
                                             text = project.name.uppercase(),
                                             style = MaterialTheme.typography.labelMedium,
                                             fontWeight = FontWeight.Bold,
-                                            color = InkPrimary,
+                                            color = fg,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -331,21 +332,19 @@ private fun ScenesManagerSection(
                                             text = "${project.objectCount} OBJ · ${project.parsedMatcapPreset().label.uppercase()}" +
                                                 if (isActive) " · ACTIVE" else "",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = if (isActive) InkPrimary.copy(alpha = 0.8f) else InkSecondary,
+                                            color = subFg,
                                             maxLines = 1,
                                         )
                                     }
                                     IconButton(
                                         onClick = { renameTarget = project },
-                                        modifier = Modifier.size(32.dp),
                                     ) {
-                                        Icon(Icons.Rounded.DriveFileRenameOutline, "Rename scene", tint = InkPrimary, modifier = Modifier.size(15.dp))
+                                        Icon(Icons.Rounded.DriveFileRenameOutline, "Rename scene", tint = fg, modifier = Modifier.size(18.dp))
                                     }
                                     IconButton(
                                         onClick = { viewModel.duplicateProject(project) },
-                                        modifier = Modifier.size(32.dp),
                                     ) {
-                                        Icon(Icons.Rounded.ContentCopy, "Duplicate scene", tint = InkPrimary, modifier = Modifier.size(15.dp))
+                                        Icon(Icons.Rounded.ContentCopy, "Duplicate scene", tint = fg, modifier = Modifier.size(18.dp))
                                     }
                                     if (awaitingDelete) {
                                         HardwareSegmentChip(
@@ -361,9 +360,8 @@ private fun ScenesManagerSection(
                                     } else {
                                         IconButton(
                                             onClick = { deleteConfirmId = project.id },
-                                            modifier = Modifier.size(32.dp),
                                         ) {
-                                            Icon(Icons.Rounded.DeleteOutline, "Delete scene", tint = SignalCoral, modifier = Modifier.size(15.dp))
+                                            Icon(Icons.Rounded.DeleteOutline, "Delete scene", tint = if (isActive) fg else SignalCoral, modifier = Modifier.size(18.dp))
                                         }
                                     }
                                 }
@@ -387,8 +385,8 @@ private fun ScenesManagerSection(
         var editedName by remember(target.id) { mutableStateOf(target.name) }
         AlertDialog(
             onDismissRequest = { renameTarget = null },
-            containerColor = HardwareCard,
-            title = { Text("Rename Scene", color = InkPrimary) },
+            containerColor = palette.glassCard,
+            title = { Text("Rename Scene", color = palette.inkPrimary) },
             text = {
                 OutlinedTextField(
                     value = editedName,
@@ -403,8 +401,8 @@ private fun ScenesManagerSection(
                         viewModel.renameProject(target.id, editedName)
                         renameTarget = null
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = SignalLime, contentColor = InkPrimary),
-                    border = BorderStroke(1.dp, HardwareOutline),
+                    colors = ButtonDefaults.buttonColors(containerColor = SignalLime, contentColor = palette.onAccentLime),
+                    shape = RoundedCornerShape(10.dp),
                 ) {
                     Text("Save", fontWeight = FontWeight.Bold)
                 }
@@ -421,6 +419,7 @@ private fun CloudAccountSection(
     isCloudMode: Boolean,
     userLabel: String,
 ) {
+    val palette = LocalFormiaPalette.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
@@ -429,9 +428,9 @@ private fun CloudAccountSection(
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = HardwareCard,
-        border = BorderStroke(1.dp, HardwareHairline),
+        shape = RoundedCornerShape(12.dp),
+        color = palette.glassCard,
+        border = BorderStroke(1.dp, palette.hairline),
         modifier = Modifier.fillMaxSize(),
     ) {
         Column(
@@ -446,7 +445,7 @@ private fun CloudAccountSection(
                 Icon(
                     imageVector = Icons.Rounded.AccountCircle,
                     contentDescription = null,
-                    tint = if (isCloudMode) AxisGreen else InkSecondary,
+                    tint = if (isCloudMode) AxisGreen else palette.inkSecondary,
                     modifier = Modifier.size(22.dp),
                 )
                 Column(modifier = Modifier.weight(1f)) {
@@ -454,7 +453,7 @@ private fun CloudAccountSection(
                         text = userLabel.uppercase(),
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
-                        color = InkPrimary,
+                        color = palette.inkPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -465,7 +464,7 @@ private fun CloudAccountSection(
                             else -> "Local on-device storage (no google-services.json)"
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = InkSecondary,
+                        color = palette.inkSecondary,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -485,16 +484,16 @@ private fun CloudAccountSection(
             if (isCloudMode) {
                 OutlinedButton(
                     onClick = { signOut(credentialManager, scope) },
-                    shape = RoundedCornerShape(8.dp),
-                    border = BorderStroke(1.dp, HardwareOutline),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, palette.hairline),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(40.dp)
+                        .height(38.dp)
                         .testTag("sign_out_button"),
                 ) {
-                    Icon(Icons.AutoMirrored.Rounded.Logout, null, tint = InkPrimary, modifier = Modifier.size(16.dp))
+                    Icon(Icons.AutoMirrored.Rounded.Logout, null, tint = palette.inkPrimary, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("SIGN OUT TO LOCAL", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = InkPrimary)
+                    Text("SIGN OUT TO LOCAL", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = palette.inkPrimary)
                 }
             } else {
                 Button(
@@ -514,16 +513,15 @@ private fun CloudAccountSection(
                         )
                     },
                     enabled = signInConfigured && !isSigningIn,
-                    colors = ButtonDefaults.buttonColors(containerColor = SignalLime, contentColor = InkPrimary),
-                    border = BorderStroke(1.dp, if (signInConfigured) HardwareOutline else HardwareHairline),
-                    shape = RoundedCornerShape(8.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = SignalLime, contentColor = palette.onAccentLime),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(40.dp)
+                        .height(38.dp)
                         .testTag("google_sign_in_button"),
                 ) {
                     if (isSigningIn) {
-                        CircularProgressIndicator(color = InkPrimary, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                        CircularProgressIndicator(color = palette.onAccentLime, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("SIGNING IN…", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                     } else {
@@ -543,6 +541,7 @@ private fun CloudAccountSection(
 private fun GuideAndCreditsSection(
     onJumpToTool: (CadTool) -> Unit,
 ) {
+    val palette = LocalFormiaPalette.current
     var showCredits by remember { mutableStateOf(false) }
     var creditsPage by remember { mutableIntStateOf(0) }
 
@@ -553,7 +552,7 @@ private fun GuideAndCreditsSection(
             Triple("PolyBool", "MIT", "2D planar boolean regions"),
             Triple("JSCAD & Three.js", "MIT", "Lathe/extrude & STL schema"),
             Triple("JCSG", "BSD-2", "BSP triangle tree clipping"),
-            Triple("Space Grotesk / JB Mono", "OFL 1.1", "Bundled studio typography"),
+            Triple("Rubik / JetBrains Mono", "OFL 1.1", "Rounded studio & tabular typography"),
         )
     }
 
@@ -600,21 +599,21 @@ private fun GuideAndCreditsSection(
             Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f)) {
                 shown.forEach { (name, license, desc) ->
                     Surface(
-                        shape = RoundedCornerShape(7.dp),
-                        color = HardwareCard,
-                        border = BorderStroke(1.dp, HardwareHairline),
+                        shape = RoundedCornerShape(10.dp),
+                        color = palette.glassCard,
+                        border = BorderStroke(1.dp, palette.hairline),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(name, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = InkPrimary)
-                                Text(desc, style = MaterialTheme.typography.labelSmall, color = InkSecondary, maxLines = 1)
+                                Text(name, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = palette.inkPrimary)
+                                Text(desc, style = MaterialTheme.typography.labelSmall, color = palette.inkSecondary, maxLines = 1)
                             }
-                            Text(license, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = BlueprintPeriwinkle)
+                            Text(license, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = palette.accentPeriwinkle)
                         }
                     }
                 }
@@ -638,21 +637,22 @@ private fun GuideMiniCard(
     onJump: (CadTool) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val palette = LocalFormiaPalette.current
     Surface(
-        shape = RoundedCornerShape(7.dp),
-        color = HardwareCard,
-        border = BorderStroke(1.dp, HardwareHairline),
+        shape = RoundedCornerShape(10.dp),
+        color = palette.glassCard,
+        border = BorderStroke(1.dp, palette.hairline),
         modifier = modifier
             .fillMaxSize()
-            .clip(RoundedCornerShape(7.dp))
+            .clip(RoundedCornerShape(10.dp))
             .clickable { onJump(tool) },
     ) {
         Column(
             verticalArrangement = Arrangement.Center,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
         ) {
-            Text(title, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = InkPrimary, maxLines = 1)
-            Text(desc, style = MaterialTheme.typography.labelSmall, color = InkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = palette.inkPrimary, maxLines = 1)
+            Text(desc, style = MaterialTheme.typography.labelSmall, color = palette.inkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

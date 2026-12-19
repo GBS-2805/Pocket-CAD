@@ -25,3 +25,27 @@ class SharedPrefsOnboardingPreferences(
         const val KEY_HAS_SEEN_VIEWPORT_ONBOARDING = "has_seen_viewport_onboarding"
     }
 }
+
+interface StudioThemePreferences {
+    fun isDarkStudio(): Boolean
+    fun setDarkStudio(enabled: Boolean)
+}
+
+class SharedPrefsStudioThemePreferences(
+    context: Context,
+) : StudioThemePreferences {
+    private val prefs = context.applicationContext
+        .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    override fun isDarkStudio(): Boolean =
+        prefs.getBoolean(KEY_DARK_STUDIO_ENABLED, false)
+
+    override fun setDarkStudio(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_DARK_STUDIO_ENABLED, enabled).apply()
+    }
+
+    private companion object {
+        const val PREFS_NAME = "formia_studio_prefs"
+        const val KEY_DARK_STUDIO_ENABLED = "dark_studio_enabled"
+    }
+}

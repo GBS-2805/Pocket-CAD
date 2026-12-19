@@ -2,56 +2,86 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Tactile Warm-Mineral Industrial Hardware Palette (Formia CAD)
-val HardwareField = Color(0xFFD4D3CE)        // Matte mineral stone canvas
-val HardwareShell = Color(0xFFEAE8E1)        // Translucent frosted sand shell
-val HardwareWell = Color(0xFFDCDBD3)         // Recessed circular/pill well
-val HardwareCard = Color(0xFFF3F1EA)         // Warm cream drafting plate
-val HardwareOutline = Color(0xFF1E2024)      // Crisp drafting ink border
-val HardwareHairline = Color(0xFFB5B2A8)     // Subtle panel divider
+// ── Modern Spatial Hardware Palette: Light Frost ────────────────────────────────
+val FrostCanvas = Color(0xFFDCE0DE)          // Cool matte light-grey studio canvas
+val FrostShell = Color(0xDCEAE7DF)           // Milky warm-alabaster frosted silicone shell
+val FrostCard = Color(0xE8F3F1EC)            // Soft frosted pearl inner plate / button
+val FrostWell = Color(0xCCDAD7CE)            // Gently recessed frosted silicone well
+val FrostBorder = Color(0x45FFFFFF)          // Whisper-thin translucent specular edge
+val FrostSpecular = Color(0x99FFFFFF)        // Soft top diffused rim highlight
+val FrostOutline = Color(0xFF1A1E24)         // Crisp active hardware ink border
+val FrostInkPrimary = Color(0xFF171B20)      // Primary crisp dark charcoal ink
+val FrostInkSecondary = Color(0xFF474E57)    // Secondary technical slate ink
+val FrostInkMuted = Color(0xFF6B727B)        // Muted telemetry ink
 
-val InkPrimary = Color(0xFF151619)           // Primary technical ink
-val InkSecondary = Color(0xFF4F5158)         // Secondary ink
-val InkMuted = Color(0xFF74767E)             // Muted telemetry ink
+// ── Modern Spatial Hardware Palette: Dark Obsidian Frosted Glass ────────────────
+val ObsidianCanvas = Color(0xFF0B0E12)       // Deep smoked obsidian 3D viewport canvas
+val SlateCanvasWide = Color(0xFF10141A)      // Wide-screen obsidian CAD studio backdrop
+val ObsidianShell = Color(0xCC161A20)        // Smoked translucent frosted black glass shell
+val ObsidianCard = Color(0xE0232831)         // Matte smoked obsidian frosted button/card
+val ObsidianWell = Color(0xC20E1116)         // Deep recessed dark frosted silicone well
+val ObsidianBorder = Color(0x28FFFFFF)       // Whisper-thin cool specular glass edge
+val ObsidianSpecular = Color(0x40FFFFFF)     // Subtle dark-glass rim highlight
+val ObsidianOutline = Color(0x42FFFFFF)      // Crisp subtle border inside dark frosted shells
+val ObsidianInkPrimary = Color(0xFFF3F6FA)   // Crisp ice-white ink on dark frosted glass & canvas
+val ObsidianInkSecondary = Color(0xFFA9B4C0) // Cool silver-graphite secondary ink
+val ObsidianInkMuted = Color(0xFF72808F)     // Muted dark telemetry ink
 
-// Hardware Signal LEDs & Drafting Accents
-val SignalLime = Color(0xFFD6F345)           // Active LED / Viewfinder crosshair
-val SignalLimeDeep = Color(0xFF5A7300)       // High-contrast lime text on stone
-val SignalCoral = Color(0xFFE96245)          // Coral hardware pill / warning LED
-val SignalCoralContainer = Color(0xFFFADAD2)
-val BlueprintPeriwinkle = Color(0xFF5D57D6)  // Geometric technical accent
-val BlueprintLavender = Color(0xFFBEB4FC)
-val BlueprintTeal = Color(0xFF0E7490)        // High-contrast CAD teal ink on stone
-val BlueprintAmber = Color(0xFFB45309)       // Precision ochre/amber on stone
+// ── Signature Hardware Signal Accents ───────────────────────────────────────────
+val SignalLime = Color(0xFFD8F768)           // Backlit chartreuse-lime active glow
+val SignalLimeGlow = Color(0x66D8F768)       // Soft diffused lime LED halo
+val SignalLimeDeep = Color(0xFF4C6300)       // High-contrast lime ink on light frost
+val SignalCoral = Color(0xFFFF9B82)          // Softly glowing peach-coral status LED
+val SignalCoralGlow = Color(0x66FF9B82)      // Diffused coral LED halo
+val SignalCoralDeep = Color(0xFFD94A2F)      // High-contrast coral on light surfaces
+val SignalCoralContainer = Color(0xFFFCE2DC)
+val SelectionYellow = Color(0xFFF5E960)      // Luminous Rhino/viewfinder selection highlight
+val BlueprintPeriwinkle = Color(0xFF6B66E6)  // Geometric technical accent
+val BlueprintLavender = Color(0xFFC5BCFD)
+val BlueprintTeal = Color(0xFF1282A2)        // Crisp technical CAD teal
+val BlueprintAmber = Color(0xFFD97706)       // Precision drafting amber
 
-// Legacy-compatible aliases mapped to warm industrial palette
-val StudioObsidian = HardwareField
-val StudioCarbon = HardwareShell
-val StudioElevated = HardwareCard
-val StudioSurfaceBright = Color(0xFFF9F8F3)
-val StudioOutline = HardwareHairline
-val StudioOutlineSubtle = Color(0xFFC8C5BC)
+// ── Legacy-compatible aliases (default to Light Frost for non-Composable code) ──
+val HardwareField = FrostCanvas
+val HardwareShell = FrostShell
+val HardwareWell = FrostWell
+val HardwareCard = FrostCard
+val HardwareOutline = FrostOutline
+val HardwareHairline = FrostBorder
+
+val InkPrimary = FrostInkPrimary
+val InkSecondary = FrostInkSecondary
+val InkMuted = FrostInkMuted
+
+val StudioObsidian = FrostCanvas
+val StudioCarbon = FrostShell
+val StudioElevated = FrostCard
+val StudioSurfaceBright = Color(0xFFFFFFFF)
+val StudioOutline = FrostBorder
+val StudioOutlineSubtle = Color(0xFFCDD3D6)
 
 val ElectricCyan = BlueprintTeal
 val ElectricCyanDark = Color(0xFF155E75)
 val ElectricCyanContainer = Color(0xFFD2ECF2)
-val ElectricCyanOnContainer = InkPrimary
+val ElectricCyanOnContainer = FrostInkPrimary
 
 val PrecisionAmber = BlueprintAmber
 val PrecisionAmberContainer = Color(0xFFF7E5C8)
-val PrecisionAmberOnContainer = InkPrimary
+val PrecisionAmberOnContainer = FrostInkPrimary
 
 val CurveViolet = BlueprintPeriwinkle
 val CurveVioletContainer = Color(0xFFE5E1FC)
-val CurveVioletOnContainer = InkPrimary
+val CurveVioletOnContainer = FrostInkPrimary
 
-val StudioTextPrimary = InkPrimary
-val StudioTextSecondary = InkSecondary
-val StudioTextMuted = InkMuted
+val StudioTextPrimary = FrostInkPrimary
+val StudioTextSecondary = FrostInkSecondary
+val StudioTextMuted = FrostInkMuted
 
-// CAD Axes & Semantic Colors (Crisp against #D4D3CE matte mineral backdrop)
-val AxisRed = Color(0xFFD93829)
-val AxisGreen = Color(0xFF1E8E3E)
-val AxisBlue = Color(0xFF2563EB)
+// ── CAD Axes & Semantic Colors ──────────────────────────────────────────────────
+val AxisRed = Color(0xFFE0483E)
+val AxisGreen = Color(0xFF28A745)
+val AxisBlue = Color(0xFF3B82F6)
 val ErrorContainerLight = Color(0xFFFADCD7)
 val OnErrorContainerLight = Color(0xFF6B140C)
+val ErrorContainerDark = Color(0xFF471B18)
+val OnErrorContainerDark = Color(0xFFFFDAD6)

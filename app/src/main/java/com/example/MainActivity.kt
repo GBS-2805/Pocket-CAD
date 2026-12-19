@@ -46,14 +46,11 @@ import com.example.data.CadProjectRepository
 import com.example.data.CadProjectStore
 import com.example.data.LocalCadProjectStore
 import com.example.data.LocalDraftStore
+import com.example.data.SharedPrefsStudioThemePreferences
 import com.example.ui.CadViewportScreen
+import com.example.ui.FrostedIslandSurface
 import com.example.ui.theme.FormiaTheme
-import com.example.ui.theme.HardwareCard
-import com.example.ui.theme.HardwareField
-import com.example.ui.theme.HardwareOutline
-import com.example.ui.theme.InkPrimary
-import com.example.ui.theme.InkSecondary
-import com.example.ui.theme.SignalLime
+import com.example.ui.theme.LocalFormiaPalette
 import com.example.viewmodel.CadEditorViewModel
 import com.example.viewmodel.ProjectsViewModel
 import com.example.viewmodel.UiState
@@ -75,17 +72,30 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ensureFirebaseInitialized(this)
+        val themePrefs = SharedPrefsStudioThemePreferences(this)
         enableEdgeToEdge()
         setContent {
-            FormiaTheme {
-                AppNavigation()
+            var isDarkStudio by rememberSaveable { mutableStateOf(themePrefs.isDarkStudio()) }
+            FormiaTheme(darkTheme = isDarkStudio) {
+                AppNavigation(
+                    isDarkStudio = isDarkStudio,
+                    onToggleDarkStudio = {
+                        val next = !isDarkStudio
+                        isDarkStudio = next
+                        themePrefs.setDarkStudio(next)
+                    },
+                )
             }
         }
     }
 }
 
 @Composable
-fun AppNavigation(auth: FirebaseAuth? = null) {
+fun AppNavigation(
+    auth: FirebaseAuth? = null,
+    isDarkStudio: Boolean = false,
+    onToggleDarkStudio: () -> Unit = {},
+) {
     val context = LocalContext.current
     val resolvedAuth = remember(auth, context) {
         auth ?: runCatching {
@@ -106,6 +116,8 @@ fun AppNavigation(auth: FirebaseAuth? = null) {
                 currentUserId = user.uid,
                 isCloudMode = true,
                 userLabel = label,
+                isDarkStudio = isDarkStudio,
+                onToggleDarkStudio = onToggleDarkStudio,
             )
         }
     } else {
@@ -114,6 +126,8 @@ fun AppNavigation(auth: FirebaseAuth? = null) {
                 currentUserId = LocalCadProjectStore.LOCAL_USER_ID,
                 isCloudMode = false,
                 userLabel = "Local · On-Device",
+                isDarkStudio = isDarkStudio,
+                onToggleDarkStudio = onToggleDarkStudio,
             )
         }
     }
@@ -124,7 +138,10 @@ private fun SingleScreenWorkbenchHost(
     currentUserId: String,
     isCloudMode: Boolean,
     userLabel: String,
+    isDarkStudio: Boolean,
+    onToggleDarkStudio: () -> Unit,
 ) {
+    val palette = LocalFormiaPalette.current
     var activeProjectId by rememberSaveable(isCloudMode, currentUserId) { mutableStateOf<String?>(null) }
     var autoCreatedStarter by rememberSaveable(isCloudMode, currentUserId) { mutableStateOf(false) }
 
@@ -179,21 +196,21 @@ private fun SingleScreenWorkbenchHost(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .fillMaxSize()
-                .background(HardwareField)
+                .background(palette.canvas)
                 .windowInsetsPadding(WindowInsets.safeDrawing),
         ) {
             when (val state = projectsState) {
                 is UiState.Error -> {
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.errorContainer,
-                        border = BorderStroke(1.dp, HardwareOutline),
+                        border = BorderStroke(1.dp, palette.hairline),
                         modifier = Modifier.padding(24.dp),
                     ) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.padding(18.dp),
+                            modifier = Modifier.padding(20.dp),
                         ) {
                             Text(
                                 text = "WORKSPACE INIT ERROR",
@@ -210,31 +227,26 @@ private fun SingleScreenWorkbenchHost(
                     }
                 }
                 else -> {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = HardwareCard,
-                        border = BorderStroke(1.dp, HardwareOutline),
-                    ) {
+                    FrostedIslandSurface(cornerRadius = 18.dp, elevated = true) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier.padding(horizontal = 28.dp, vertical = 22.dp),
                         ) {
                             Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = SignalLime,
-                                border = BorderStroke(1.dp, HardwareOutline),
+                                shape = RoundedCornerShape(8.dp),
+                                color = palette.accentLime,
                             ) {
                                 Text(
-                                    text = "FORMIA · CAD 01",
+                                    text = "01 — FORMIA",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = InkPrimary,
+                                    color = palette.onAccentLime,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                                 )
                             }
                             Spacer(modifier = Modifier.height(14.dp))
                             CircularProgressIndicator(
-                                color = InkPrimary,
+                                color = palette.inkPrimary,
                                 strokeWidth = 2.5.dp,
                                 modifier = Modifier.size(26.dp),
                             )
@@ -242,7 +254,7 @@ private fun SingleScreenWorkbenchHost(
                             Text(
                                 text = "INITIALIZING VIEWFINDER…",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = InkSecondary,
+                                color = palette.inkSecondary,
                             )
                         }
                     }
@@ -278,6 +290,8 @@ private fun SingleScreenWorkbenchHost(
                 activeProjectId = projectId,
                 isCloudMode = isCloudMode,
                 userLabel = userLabel,
+                isDarkStudio = isDarkStudio,
+                onToggleDarkStudio = onToggleDarkStudio,
                 onSelectProject = { nextId -> activeProjectId = nextId },
             )
         }

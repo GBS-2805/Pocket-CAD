@@ -14,7 +14,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -32,17 +31,12 @@ import androidx.compose.ui.unit.dp
 import com.example.data.CadObjectDescriptor
 import com.example.data.FeatureOpKind
 import com.example.data.ParametricFeatureSpec
-import com.example.ui.theme.HardwareCard
-import com.example.ui.theme.HardwareHairline
-import com.example.ui.theme.HardwareOutline
-import com.example.ui.theme.HardwareWell
-import com.example.ui.theme.InkPrimary
-import com.example.ui.theme.InkSecondary
+import com.example.ui.theme.LocalFormiaPalette
 import com.example.ui.theme.SignalCoral
 import com.example.ui.theme.SignalLime
 import java.util.Locale
 
-private enum class ActiveModifierOp(val code: String, val title: String) {
+enum class ModifierFocus(val code: String, val title: String) {
     SHELL("SHL", "HOLLOW SHELL"),
     MIRROR("MIR", "MIRROR SYMMETRY"),
     LINEAR("LIN", "LINEAR ARRAY"),
@@ -66,11 +60,24 @@ fun ModifiersDeckContent(
     onRecomputeParametric: (objId: String, spec: ParametricFeatureSpec) -> Unit,
     onToggleSuppressed: (objId: String) -> Unit,
     onUnpackOperands: (objId: String) -> Unit,
+    onUpdateFeatureStep: (objId: String, featureId: String, updatedStep: ParametricFeatureSpec) -> Unit = { _, _, _ -> },
+    onToggleFeatureStepSuppressed: (objId: String, featureId: String) -> Unit = { _, _ -> },
+    onRemoveFeatureStep: (objId: String, featureId: String) -> Unit = { _, _ -> },
+    onMoveFeatureStep: (objId: String, featureId: String, moveUp: Boolean) -> Unit = { _, _, _ -> },
+    initialTab: Int = 0,
+    initialModifier: ModifierFocus = ModifierFocus.SHELL,
+    focusNonce: Int = 0,
     modifier: Modifier = Modifier,
 ) {
-    var activeTab by remember { mutableIntStateOf(0) }
-    var activeMod by remember { mutableStateOf(ActiveModifierOp.SHELL) }
-    val spec = selected?.parametricSpec
+    val palette = LocalFormiaPalette.current
+    var activeTab by remember(focusNonce) { mutableIntStateOf(initialTab) }
+    var activeMod by remember(focusNonce) { mutableStateOf(initialModifier) }
+    val chain = remember(selected) {
+        selected?.let { com.example.cad.ParametricFeatureEvaluator.flattenFeatureChain(it) }.orEmpty()
+    }
+    var selectedStepIndex by remember(selected?.objId, chain.size) {
+        mutableIntStateOf((chain.size - 1).coerceAtLeast(0))
+    }
 
     // Parameter states using tactile hardware steppers/presets (zero keyboard/scroll needed)
     var shellWallMm by remember { mutableStateOf(2.0f) }
@@ -87,12 +94,12 @@ fun ModifiersDeckContent(
     var smoothSubs by remember { mutableIntStateOf(1) }
 
     Column(
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
         modifier = modifier.fillMaxSize(),
     ) {
         // Sub-Tab Switcher
         Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {
             HardwareSegmentChip(
@@ -104,7 +111,7 @@ fun ModifiersDeckContent(
                 modifier = Modifier.weight(1f),
             )
             HardwareSegmentChip(
-                label = if (spec != null) "FEATURE TREE (1)" else "FEATURE TREE",
+                label = if (chain.isNotEmpty()) "FEATURE STACK (${chain.size})" else "FEATURE STACK",
                 selected = activeTab == 1,
                 activeFill = SignalLime,
                 tag = "tab_feature_tree",
@@ -119,7 +126,7 @@ fun ModifiersDeckContent(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                ActiveModifierOp.entries.forEach { mod ->
+                ModifierFocus.entries.forEach { mod ->
                     HardwareSegmentChip(
                         label = mod.code,
                         selected = activeMod == mod,
@@ -140,21 +147,21 @@ fun ModifiersDeckContent(
                     Text(
                         text = "Select a 3D solid in viewport or TREE to run ${activeMod.title.lowercase()}.",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = InkSecondary,
+                        color = palette.inkSecondary,
                     )
                 }
             } else {
                 Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = HardwareCard,
-                    border = BorderStroke(1.dp, HardwareHairline),
+                    shape = RoundedCornerShape(12.dp),
+                    color = palette.glassCard,
+                    border = BorderStroke(1.dp, palette.hairline),
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
                 ) {
                     Column(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.padding(10.dp),
+                        modifier = Modifier.padding(9.dp),
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -165,19 +172,19 @@ fun ModifiersDeckContent(
                                 text = activeMod.title,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = InkPrimary,
+                                color = palette.inkPrimary,
                             )
                             Text(
                                 text = selected.name,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = InkSecondary,
+                                color = palette.inkSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
 
                         when (activeMod) {
-                            ActiveModifierOp.SHELL -> {
+                            ModifierFocus.SHELL -> {
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     modifier = Modifier.fillMaxWidth(),
@@ -194,19 +201,18 @@ fun ModifiersDeckContent(
                                 Spacer(modifier = Modifier.weight(1f))
                                 Button(
                                     onClick = { onHollowShell(shellWallMm) },
-                                    colors = ButtonDefaults.buttonColors(containerColor = SignalLime, contentColor = InkPrimary),
-                                    shape = RoundedCornerShape(8.dp),
-                                    border = BorderStroke(1.dp, HardwareOutline),
+                                    colors = ButtonDefaults.buttonColors(containerColor = SignalLime, contentColor = palette.onAccentLime),
+                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(40.dp)
+                                        .height(44.dp)
                                         .testTag("apply_shell_button"),
                                 ) {
                                     Text("APPLY HOLLOW SHELL (${shellWallMm}mm)", fontWeight = FontWeight.Bold)
                                 }
                             }
 
-                            ActiveModifierOp.MIRROR -> {
+                            ModifierFocus.MIRROR -> {
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     modifier = Modifier.fillMaxWidth(),
@@ -222,7 +228,7 @@ fun ModifiersDeckContent(
                                     HardwareSegmentChip(
                                         label = if (mirrorKeepOriginal) "KEEP ORIG" else "FLIP ONLY",
                                         selected = mirrorKeepOriginal,
-                                        activeFill = SignalCoral.copy(alpha = 0.28f),
+                                        activeFill = SignalCoral,
                                         onClick = { mirrorKeepOriginal = !mirrorKeepOriginal },
                                         modifier = Modifier.weight(1.4f),
                                     )
@@ -230,19 +236,18 @@ fun ModifiersDeckContent(
                                 Spacer(modifier = Modifier.weight(1f))
                                 Button(
                                     onClick = { onMirror(mirrorAxis, 0f, mirrorKeepOriginal) },
-                                    colors = ButtonDefaults.buttonColors(containerColor = SignalLime, contentColor = InkPrimary),
-                                    shape = RoundedCornerShape(8.dp),
-                                    border = BorderStroke(1.dp, HardwareOutline),
+                                    colors = ButtonDefaults.buttonColors(containerColor = SignalLime, contentColor = palette.onAccentLime),
+                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(40.dp)
+                                        .height(44.dp)
                                         .testTag("apply_mirror_button"),
                                 ) {
                                     Text("MIRROR ACROSS $mirrorAxis", fontWeight = FontWeight.Bold)
                                 }
                             }
 
-                            ActiveModifierOp.LINEAR -> {
+                            ModifierFocus.LINEAR -> {
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     modifier = Modifier.fillMaxWidth(),
@@ -289,19 +294,18 @@ fun ModifiersDeckContent(
                                 }
                                 Button(
                                     onClick = { onLinearPattern(linearAxis, linearCount, linearSpacingMm) },
-                                    colors = ButtonDefaults.buttonColors(containerColor = SignalLime, contentColor = InkPrimary),
-                                    shape = RoundedCornerShape(8.dp),
-                                    border = BorderStroke(1.dp, HardwareOutline),
+                                    colors = ButtonDefaults.buttonColors(containerColor = SignalLime, contentColor = palette.onAccentLime),
+                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(38.dp)
+                                        .height(42.dp)
                                         .testTag("apply_linear_pattern_button"),
                                 ) {
                                     Text("LINEAR ARRAY ×$linearCount (${linearSpacingMm.toInt()}mm)", fontWeight = FontWeight.Bold)
                                 }
                             }
 
-                            ActiveModifierOp.CIRCULAR -> {
+                            ModifierFocus.CIRCULAR -> {
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     modifier = Modifier.fillMaxWidth(),
@@ -348,19 +352,18 @@ fun ModifiersDeckContent(
                                 }
                                 Button(
                                     onClick = { onCircularPattern(circularAxis, circularCount, circularAngleDeg) },
-                                    colors = ButtonDefaults.buttonColors(containerColor = SignalLime, contentColor = InkPrimary),
-                                    shape = RoundedCornerShape(8.dp),
-                                    border = BorderStroke(1.dp, HardwareOutline),
+                                    colors = ButtonDefaults.buttonColors(containerColor = SignalLime, contentColor = palette.onAccentLime),
+                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(38.dp)
+                                        .height(42.dp)
                                         .testTag("apply_circular_pattern_button"),
                                 ) {
                                     Text("RADIAL ARRAY ×$circularCount (${circularAngleDeg.toInt()}°)", fontWeight = FontWeight.Bold)
                                 }
                             }
 
-                            ActiveModifierOp.SPLIT -> {
+                            ModifierFocus.SPLIT -> {
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     modifier = Modifier.fillMaxWidth(),
@@ -389,19 +392,18 @@ fun ModifiersDeckContent(
                                 }
                                 Button(
                                     onClick = { onPlanarSplit(splitAxis, splitOffsetMm) },
-                                    colors = ButtonDefaults.buttonColors(containerColor = SignalLime, contentColor = InkPrimary),
-                                    shape = RoundedCornerShape(8.dp),
-                                    border = BorderStroke(1.dp, HardwareOutline),
+                                    colors = ButtonDefaults.buttonColors(containerColor = SignalLime, contentColor = palette.onAccentLime),
+                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(38.dp)
+                                        .height(42.dp)
                                         .testTag("apply_split_button"),
                                 ) {
                                     Text("SPLIT INTO 2 HALVES", fontWeight = FontWeight.Bold)
                                 }
                             }
 
-                            ActiveModifierOp.SMOOTH -> {
+                            ModifierFocus.SMOOTH -> {
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     modifier = Modifier.fillMaxWidth(),
@@ -422,19 +424,18 @@ fun ModifiersDeckContent(
                                 Spacer(modifier = Modifier.weight(1f))
                                 Button(
                                     onClick = { onSmoothRefine(smoothSubs, 45f) },
-                                    colors = ButtonDefaults.buttonColors(containerColor = SignalLime, contentColor = InkPrimary),
-                                    shape = RoundedCornerShape(8.dp),
-                                    border = BorderStroke(1.dp, HardwareOutline),
+                                    colors = ButtonDefaults.buttonColors(containerColor = SignalLime, contentColor = palette.onAccentLime),
+                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(40.dp)
+                                        .height(44.dp)
                                         .testTag("apply_smooth_button"),
                                 ) {
                                     Text("REFINE MESH (×$smoothSubs)", fontWeight = FontWeight.Bold)
                                 }
                             }
 
-                            ActiveModifierOp.HULL -> {
+                            ModifierFocus.HULL -> {
                                 Text(
                                     text = if (selectedSolidCount >= 2) {
                                         "Enclose $selectedSolidCount selected solids in a watertight 3D convex hull."
@@ -442,17 +443,16 @@ fun ModifiersDeckContent(
                                         "Compute watertight 3D convex hull from selected solid vertices."
                                     },
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = InkSecondary,
+                                    color = palette.inkSecondary,
                                 )
                                 Spacer(modifier = Modifier.weight(1f))
                                 Button(
                                     onClick = onConvexHull,
-                                    colors = ButtonDefaults.buttonColors(containerColor = SignalLime, contentColor = InkPrimary),
-                                    shape = RoundedCornerShape(8.dp),
-                                    border = BorderStroke(1.dp, HardwareOutline),
+                                    colors = ButtonDefaults.buttonColors(containerColor = SignalLime, contentColor = palette.onAccentLime),
+                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(40.dp)
+                                        .height(44.dp)
                                         .testTag("apply_hull_button"),
                                 ) {
                                     Text(
@@ -466,8 +466,8 @@ fun ModifiersDeckContent(
                 }
             }
         } else {
-            // Feature Tree Tab (zero-scroll)
-            if (selected == null || spec == null) {
+            // Multi-step Feature Stack Tab (zero-scroll paginated editor)
+            if (selected == null || chain.isEmpty()) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
@@ -477,53 +477,58 @@ fun ModifiersDeckContent(
                     Text(
                         text = "No parametric history on selected item. Apply a Boolean, Shell, Mirror, Pattern, Split, Smooth, or Hull first.",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = InkSecondary,
+                        color = palette.inkSecondary,
                     )
                 }
             } else {
-                var editParamA by remember(spec) { mutableStateOf(spec.paramA) }
-                var editCount by remember(spec) { mutableIntStateOf(spec.count) }
-                var editAxis by remember(spec) { mutableStateOf(spec.axis) }
+                val safeIdx = selectedStepIndex.coerceIn(0, chain.lastIndex)
+                val step = chain[safeIdx]
+                val spec = step.spec
+                val isTopStep = safeIdx == chain.lastIndex
+                val canMoveUp = safeIdx < chain.lastIndex && step.isSingleOperand && chain[safeIdx + 1].isSingleOperand
+                val canMoveDown = safeIdx > 0 && step.isSingleOperand && chain[safeIdx - 1].isSingleOperand
+
+                var editParamA by remember(spec.featureId, spec.paramA) { mutableStateOf(spec.paramA) }
+                var editCount by remember(spec.featureId, spec.count) { mutableIntStateOf(spec.count) }
+                var editAxis by remember(spec.featureId, spec.axis) { mutableStateOf(spec.axis) }
+                var editOpName by remember(spec.featureId, spec.operationName) { mutableStateOf(spec.operationName) }
 
                 Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = HardwareCard,
-                    border = BorderStroke(1.dp, HardwareHairline),
+                    shape = RoundedCornerShape(12.dp),
+                    color = palette.glassCard,
+                    border = BorderStroke(1.dp, palette.hairline),
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
                 ) {
                     Column(
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.padding(8.dp),
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                text = "${spec.opKind.label}${if (spec.suppressed) " [SUPPRESSED]" else ""}",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = InkPrimary,
-                            )
-                            Text(
-                                text = "${spec.sourceOperands.size} OP",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = InkSecondary,
-                            )
-                        }
-
-                        Text(
-                            text = spec.sourceOperands.joinToString(" · ") { it.name },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = InkSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                        HardwarePagerBar(
+                            pageIndex = safeIdx,
+                            pageCount = chain.size,
+                            summary = "STEP ${safeIdx + 1}: ${spec.opKind.label.uppercase()}${if (spec.suppressed) " [OFF]" else ""}",
+                            onPrev = { if (safeIdx > 0) selectedStepIndex = safeIdx - 1 },
+                            onNext = { if (safeIdx < chain.lastIndex) selectedStepIndex = safeIdx + 1 },
+                            modifier = Modifier.testTag("feature_stack_pager"),
                         )
 
-                        if (spec.opKind == FeatureOpKind.MIRROR ||
+                        if (spec.opKind == FeatureOpKind.BOOLEAN) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                listOf("UNION" to "UNION", "DIFFERENCE" to "SUB", "INTERSECT" to "INT").forEach { (opId, label) ->
+                                    HardwareSegmentChip(
+                                        label = label,
+                                        selected = editOpName.ifBlank { "DIFFERENCE" } == opId,
+                                        onClick = { editOpName = opId },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        } else if (spec.opKind == FeatureOpKind.MIRROR ||
                             spec.opKind == FeatureOpKind.PATTERN_LINEAR ||
                             spec.opKind == FeatureOpKind.PATTERN_CIRCULAR ||
                             spec.opKind == FeatureOpKind.PLANAR_SPLIT
@@ -542,22 +547,38 @@ fun ModifiersDeckContent(
                                     )
                                 }
                                 if (spec.opKind == FeatureOpKind.PATTERN_LINEAR || spec.opKind == FeatureOpKind.PATTERN_CIRCULAR) {
-                                    HardwareSegmentChip(label = "−", selected = false, onClick = { if (editCount > 2) editCount-- }, modifier = Modifier.weight(0.7f))
-                                    HardwareSegmentChip(label = "×$editCount", selected = true, onClick = {}, modifier = Modifier.weight(0.9f))
-                                    HardwareSegmentChip(label = "+", selected = false, onClick = { if (editCount < 16) editCount++ }, modifier = Modifier.weight(0.7f))
+                                    HardwareSegmentChip(label = "−", selected = false, onClick = { if (editCount > 2) editCount-- }, modifier = Modifier.weight(0.75f))
+                                    HardwareSegmentChip(label = "×$editCount", selected = true, onClick = {}, modifier = Modifier.weight(0.85f))
+                                    HardwareSegmentChip(label = "+", selected = false, onClick = { if (editCount < 16) editCount++ }, modifier = Modifier.weight(0.75f))
+                                }
+                            }
+                        } else if (spec.opKind == FeatureOpKind.SMOOTH_REFINE) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                listOf(1, 2).forEach { sub ->
+                                    HardwareSegmentChip(
+                                        label = "SUBDIV ×$sub",
+                                        selected = editCount.coerceIn(1, 2) == sub,
+                                        onClick = { editCount = sub },
+                                        modifier = Modifier.weight(1f),
+                                    )
                                 }
                             }
                         }
 
                         if (spec.opKind == FeatureOpKind.SHELL ||
                             spec.opKind == FeatureOpKind.PATTERN_LINEAR ||
-                            spec.opKind == FeatureOpKind.PATTERN_CIRCULAR
+                            spec.opKind == FeatureOpKind.PATTERN_CIRCULAR ||
+                            spec.opKind == FeatureOpKind.PLANAR_SPLIT
                         ) {
-                            val step = when (spec.opKind) {
+                            val stepDelta = when (spec.opKind) {
                                 FeatureOpKind.SHELL -> 0.5f
                                 FeatureOpKind.PATTERN_CIRCULAR -> 30f
                                 else -> 5f
                             }
+                            val minVal = if (spec.opKind == FeatureOpKind.PLANAR_SPLIT) -80f else 0.5f
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -566,28 +587,32 @@ fun ModifiersDeckContent(
                                 HardwareSegmentChip(
                                     label = "−",
                                     selected = false,
-                                    onClick = { editParamA = (editParamA - step).coerceAtLeast(0.5f) },
+                                    onClick = { editParamA = (editParamA - stepDelta).coerceAtLeast(minVal) },
                                     modifier = Modifier.weight(0.8f),
                                 )
                                 Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = HardwareWell,
-                                    border = BorderStroke(1.dp, HardwareHairline),
+                                    shape = RoundedCornerShape(9.dp),
+                                    color = palette.glassWell,
+                                    border = BorderStroke(1.dp, palette.hairline),
                                     modifier = Modifier.weight(1.6f),
                                 ) {
                                     Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 6.dp)) {
                                         Text(
-                                            text = String.format(Locale.US, "%.1f", editParamA),
+                                            text = if (spec.opKind == FeatureOpKind.PATTERN_CIRCULAR) {
+                                                String.format(Locale.US, "%.0f°", editParamA)
+                                            } else {
+                                                String.format(Locale.US, "%.1f mm", editParamA)
+                                            },
                                             style = MaterialTheme.typography.labelMedium,
                                             fontWeight = FontWeight.Bold,
-                                            color = InkPrimary,
+                                            color = palette.inkPrimary,
                                         )
                                     }
                                 }
                                 HardwareSegmentChip(
                                     label = "+",
                                     selected = false,
-                                    onClick = { editParamA = (editParamA + step).coerceAtMost(360f) },
+                                    onClick = { editParamA = (editParamA + stepDelta).coerceAtMost(360f) },
                                     modifier = Modifier.weight(0.8f),
                                 )
                             }
@@ -595,53 +620,86 @@ fun ModifiersDeckContent(
 
                         Spacer(modifier = Modifier.weight(1f))
 
+                        // Reorder + Delete + Suppress + Recompute/Unpack Controls
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Button(
+                            HardwareSegmentChip(
+                                label = "▲",
+                                selected = false,
+                                enabled = canMoveUp,
+                                tag = "feature_move_up_button",
                                 onClick = {
-                                    onRecomputeParametric(
-                                        selected.objId,
-                                        spec.copy(paramA = editParamA, count = editCount, axis = editAxis),
-                                    )
+                                    onMoveFeatureStep(selected.objId, spec.featureId, true)
+                                    selectedStepIndex = (safeIdx + 1).coerceAtMost(chain.lastIndex)
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = SignalLime, contentColor = InkPrimary),
-                                shape = RoundedCornerShape(8.dp),
-                                border = BorderStroke(1.dp, HardwareOutline),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(38.dp)
-                                    .testTag("feature_recompute_button"),
-                            ) {
-                                Text("RECOMPUTE", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                            }
-                            OutlinedButton(
-                                onClick = { onToggleSuppressed(selected.objId) },
-                                shape = RoundedCornerShape(8.dp),
-                                border = BorderStroke(1.dp, HardwareOutline),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(38.dp)
-                                    .testTag("feature_suppress_button"),
-                            ) {
-                                Text(
-                                    if (spec.suppressed) "UNSUPPRESS" else "SUPPRESS",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = InkPrimary,
+                                modifier = Modifier.weight(0.6f),
+                            )
+                            HardwareSegmentChip(
+                                label = "▼",
+                                selected = false,
+                                enabled = canMoveDown,
+                                tag = "feature_move_down_button",
+                                onClick = {
+                                    onMoveFeatureStep(selected.objId, spec.featureId, false)
+                                    selectedStepIndex = (safeIdx - 1).coerceAtLeast(0)
+                                },
+                                modifier = Modifier.weight(0.6f),
+                            )
+                            HardwareSegmentChip(
+                                label = if (spec.suppressed) "ENABLE" else "SUPP",
+                                selected = spec.suppressed,
+                                activeFill = SignalCoral,
+                                tag = "feature_suppress_button",
+                                onClick = {
+                                    if (isTopStep) {
+                                        onToggleSuppressed(selected.objId)
+                                    } else {
+                                        onToggleFeatureStepSuppressed(selected.objId, spec.featureId)
+                                    }
+                                },
+                                modifier = Modifier.weight(0.95f),
+                            )
+                            HardwareSegmentChip(
+                                label = "DEL",
+                                selected = false,
+                                tag = "feature_delete_step_button",
+                                onClick = {
+                                    onRemoveFeatureStep(selected.objId, spec.featureId)
+                                    selectedStepIndex = (safeIdx - 1).coerceAtLeast(0)
+                                },
+                                modifier = Modifier.weight(0.75f),
+                            )
+                            if (isTopStep) {
+                                HardwareSegmentChip(
+                                    label = "UNPK",
+                                    selected = false,
+                                    tag = "feature_unpack_button",
+                                    onClick = { onUnpackOperands(selected.objId) },
+                                    modifier = Modifier.weight(0.85f),
                                 )
                             }
-                            OutlinedButton(
-                                onClick = { onUnpackOperands(selected.objId) },
-                                shape = RoundedCornerShape(8.dp),
-                                border = BorderStroke(1.dp, HardwareOutline),
-                                modifier = Modifier
-                                    .weight(0.9f)
-                                    .height(38.dp)
-                                    .testTag("feature_unpack_button"),
-                            ) {
-                                Text("UNPACK", style = MaterialTheme.typography.labelSmall, color = InkPrimary)
-                            }
+                            HardwareSegmentChip(
+                                label = "APPLY",
+                                selected = true,
+                                activeFill = SignalLime,
+                                tag = "feature_recompute_button",
+                                onClick = {
+                                    val updated = spec.copy(
+                                        paramA = editParamA,
+                                        count = editCount,
+                                        axis = editAxis,
+                                        operationName = editOpName,
+                                    )
+                                    if (isTopStep && chain.size == 1) {
+                                        onRecomputeParametric(selected.objId, updated)
+                                    } else {
+                                        onUpdateFeatureStep(selected.objId, spec.featureId, updated)
+                                    }
+                                },
+                                modifier = Modifier.weight(1.05f),
+                            )
                         }
                     }
                 }

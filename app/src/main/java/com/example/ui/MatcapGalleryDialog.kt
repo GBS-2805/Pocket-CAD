@@ -46,12 +46,7 @@ import com.example.data.ShadingMode
 import com.example.ui.theme.AxisBlue
 import com.example.ui.theme.AxisGreen
 import com.example.ui.theme.BlueprintAmber
-import com.example.ui.theme.HardwareCard
-import com.example.ui.theme.HardwareField
-import com.example.ui.theme.HardwareHairline
-import com.example.ui.theme.HardwareOutline
-import com.example.ui.theme.InkPrimary
-import com.example.ui.theme.InkSecondary
+import com.example.ui.theme.LocalFormiaPalette
 import com.example.ui.theme.SignalLime
 import kotlin.math.ceil
 
@@ -202,16 +197,18 @@ private fun MatcapCompactCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val accent = categoryAccent(preset.category)
+    val palette = LocalFormiaPalette.current
+    val accent = categoryAccent(preset.category, palette.inkSecondary)
     val sphereBitmap = remember(preset) { CadMatcapShader.sphereBitmap(preset, sizePx = 88) }
+    val fg = if (isActive) palette.onAccentLime else palette.inkPrimary
 
     Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = if (isActive) SignalLime else HardwareCard,
-        border = BorderStroke(1.dp, if (isActive) HardwareOutline else HardwareHairline),
+        shape = RoundedCornerShape(11.dp),
+        color = if (isActive) SignalLime else palette.glassCard,
+        border = BorderStroke(1.dp, if (isActive) palette.activeOutline else palette.hairline),
         modifier = modifier
             .fillMaxSize()
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(11.dp))
             .clickable(onClick = onClick)
             .testTag("matcap_card_${preset.id}"),
     ) {
@@ -225,21 +222,21 @@ private fun MatcapCompactCard(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(5.dp))
-                    .background(HardwareField),
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(palette.canvas),
             ) {
                 Image(
                     bitmap = sphereBitmap,
                     contentDescription = stringResource(R.string.cd_matcap_sphere_preview, preset.label),
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(34.dp)
                         .clip(CircleShape),
                 )
                 if (isActive) {
                     Icon(
                         imageVector = Icons.Rounded.CheckCircle,
                         contentDescription = null,
-                        tint = InkPrimary,
+                        tint = if (palette.isDark) SignalLime else palette.onAccentLime,
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .padding(3.dp)
@@ -263,7 +260,7 @@ private fun MatcapCompactCard(
                     text = preset.label.uppercase(),
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
-                    color = InkPrimary,
+                    color = fg,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -272,9 +269,9 @@ private fun MatcapCompactCard(
     }
 }
 
-private fun categoryAccent(category: MatcapCategory): Color = when (category) {
+private fun categoryAccent(category: MatcapCategory, fallback: Color): Color = when (category) {
     MatcapCategory.METALLIC -> AxisBlue
     MatcapCategory.CLAY -> BlueprintAmber
-    MatcapCategory.RUBBER -> InkSecondary
+    MatcapCategory.RUBBER -> fallback
     MatcapCategory.CERAMIC -> AxisGreen
 }

@@ -27,6 +27,8 @@ fun CadGlViewport(
     sectionEnabled: Boolean,
     sectionAxis: SectionAxis,
     sectionOffsetUnits: Float,
+    isDarkStudio: Boolean = false,
+    isWideStudio: Boolean = false,
     onShaderError: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -44,6 +46,8 @@ fun CadGlViewport(
         sectionEnabled = sectionEnabled,
         sectionAxis = sectionAxis,
         sectionOffsetUnits = sectionOffsetUnits,
+        isDarkStudio = isDarkStudio,
+        isWideStudio = isWideStudio,
     )
     renderer.updateScene(snapshot)
 

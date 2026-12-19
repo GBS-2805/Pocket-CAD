@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,36 +24,44 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.automirrored.rounded.Redo
+import androidx.compose.material.icons.automirrored.rounded.RotateRight
 import androidx.compose.material.icons.automirrored.rounded.ShowChart
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.AddCircleOutline
+import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.ChangeHistory
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Circle
-import androidx.compose.material.icons.rounded.CloudDone
-import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.CropSquare
+import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DonutLarge
 import androidx.compose.material.icons.rounded.FolderSpecial
 import androidx.compose.material.icons.rounded.Gesture
+import androidx.compose.material.icons.rounded.GridOn
+import androidx.compose.material.icons.rounded.Height
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.NearMe
+import androidx.compose.material.icons.rounded.OpenWith
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PanoramaFishEye
 import androidx.compose.material.icons.rounded.RoundedCorner
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Straighten
 import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ViewInAr
+import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -78,16 +88,10 @@ import com.example.data.SketchPlane
 import com.example.ui.theme.AxisBlue
 import com.example.ui.theme.AxisGreen
 import com.example.ui.theme.AxisRed
-import com.example.ui.theme.BlueprintPeriwinkle
-import com.example.ui.theme.BlueprintTeal
-import com.example.ui.theme.HardwareCard
-import com.example.ui.theme.HardwareHairline
-import com.example.ui.theme.HardwareOutline
-import com.example.ui.theme.HardwareShell
-import com.example.ui.theme.HardwareWell
-import com.example.ui.theme.InkMuted
-import com.example.ui.theme.InkPrimary
-import com.example.ui.theme.InkSecondary
+import com.example.data.SketchConstraintKind
+import com.example.ui.theme.ElectricCyan
+import com.example.ui.theme.LocalFormiaPalette
+import com.example.ui.theme.PrecisionAmber
 import com.example.ui.theme.SignalCoral
 import com.example.ui.theme.SignalLime
 import com.example.viewmodel.CadEditorUiState
@@ -95,12 +99,19 @@ import com.example.viewmodel.CadTool
 import com.example.viewmodel.CloudSyncStatus
 import java.util.Locale
 
+/**
+ * Floating translucent frosted-glass capsule header bar:
+ * `01 — SCENE NAME`, glowing soft-coral / green sync LED pill,
+ * Light Frost / Dark Obsidian toggle, Undo/Redo, Save, and Help.
+ */
 @Composable
 fun WorkbenchTopBar(
     projectName: String,
     canUndo: Boolean,
     canRedo: Boolean,
     syncStatus: CloudSyncStatus,
+    isDarkStudio: Boolean,
+    onToggleDarkStudio: () -> Unit,
     onRenameClick: () -> Unit,
     onOpenScenesTab: () -> Unit,
     onUndo: () -> Unit,
@@ -109,94 +120,96 @@ fun WorkbenchTopBar(
     onOpenGuide: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Surface(
-        color = HardwareShell,
+    val palette = LocalFormiaPalette.current
+    val syncColor = when (syncStatus) {
+        CloudSyncStatus.SYNCED -> AxisGreen
+        CloudSyncStatus.LOCAL_SAVED -> palette.accentTeal
+        CloudSyncStatus.ERROR, CloudSyncStatus.DIRTY -> SignalCoral
+        CloudSyncStatus.SAVING, CloudSyncStatus.LOADING -> palette.inkMuted
+    }
+    val syncTag = when (syncStatus) {
+        CloudSyncStatus.SYNCED -> "CLOUD"
+        CloudSyncStatus.LOCAL_SAVED -> "LOCAL"
+        CloudSyncStatus.SAVING -> "SAVE…"
+        CloudSyncStatus.LOADING -> "LOAD…"
+        CloudSyncStatus.DIRTY -> "EDIT*"
+        CloudSyncStatus.ERROR -> "ERR!"
+    }
+    val isSyncAlert = syncStatus == CloudSyncStatus.DIRTY || syncStatus == CloudSyncStatus.ERROR
+
+    FrostedIslandSurface(
+        cornerRadius = 16.dp,
         modifier = modifier.fillMaxWidth(),
     ) {
-        Column {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp)
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-            ) {
-                // Scene Badge ("01 · SCENE NAME")
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val isCompactPhone = maxWidth < 520.dp
+
+            val titlePill: @Composable (Modifier) -> Unit = { pillMod ->
                 Surface(
-                    shape = RoundedCornerShape(7.dp),
-                    color = HardwareCard,
-                    border = BorderStroke(1.dp, HardwareOutline),
-                    modifier = Modifier
-                        .weight(1f)
+                    shape = RoundedCornerShape(11.dp),
+                    color = palette.glassWell,
+                    border = BorderStroke(1.dp, palette.hairline),
+                    modifier = pillMod
                         .height(40.dp)
-                        .clip(RoundedCornerShape(7.dp))
+                        .clip(RoundedCornerShape(11.dp))
                         .clickable(onClick = onRenameClick)
                         .testTag("scene_title_pill"),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.padding(horizontal = 8.dp),
+                        modifier = Modifier.padding(horizontal = 6.dp),
                     ) {
                         Surface(
-                            shape = RoundedCornerShape(4.dp),
-                            color = SignalLime,
-                            border = BorderStroke(1.dp, HardwareOutline),
+                            shape = RoundedCornerShape(7.dp),
+                            color = palette.accentLime,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
+                                .clip(RoundedCornerShape(7.dp))
                                 .clickable(onClick = onOpenScenesTab),
                         ) {
                             Text(
                                 text = "01",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = InkPrimary,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                color = palette.onAccentLime,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
                             )
                         }
                         Text(
                             text = projectName.uppercase(),
                             style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = InkPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.inkPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
                     }
                 }
+            }
 
-                // Sync LED Pill
-                val syncColor = when (syncStatus) {
-                    CloudSyncStatus.SYNCED -> AxisGreen
-                    CloudSyncStatus.LOCAL_SAVED -> BlueprintTeal
-                    CloudSyncStatus.ERROR -> SignalCoral
-                    CloudSyncStatus.DIRTY -> SignalCoral
-                    CloudSyncStatus.SAVING, CloudSyncStatus.LOADING -> InkMuted
-                }
-                val syncTag = when (syncStatus) {
-                    CloudSyncStatus.SYNCED -> "CLOUD"
-                    CloudSyncStatus.LOCAL_SAVED -> "LOCAL"
-                    CloudSyncStatus.SAVING -> "SAVE…"
-                    CloudSyncStatus.LOADING -> "LOAD…"
-                    CloudSyncStatus.DIRTY -> "EDIT*"
-                    CloudSyncStatus.ERROR -> "ERR!"
-                }
+            val syncPill: @Composable () -> Unit = {
                 Surface(
-                    shape = RoundedCornerShape(7.dp),
-                    color = HardwareWell,
-                    border = BorderStroke(1.dp, HardwareHairline),
+                    shape = RoundedCornerShape(11.dp),
+                    color = if (isSyncAlert) {
+                        SignalCoral.copy(alpha = if (palette.isDark) 0.24f else 0.28f)
+                    } else {
+                        palette.glassWell
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (isSyncAlert) SignalCoral.copy(alpha = 0.7f) else palette.hairline,
+                    ),
                     modifier = Modifier
                         .height(40.dp)
-                        .clip(RoundedCornerShape(7.dp))
+                        .clip(RoundedCornerShape(11.dp))
                         .clickable(onClick = onSaveNow)
                         .testTag("cloud_sync_status_button"),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.padding(horizontal = 7.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.padding(horizontal = 9.dp),
                     ) {
                         Box(
                             modifier = Modifier
@@ -204,56 +217,190 @@ fun WorkbenchTopBar(
                                 .clip(CircleShape)
                                 .background(syncColor),
                         )
-                        Icon(
-                            imageVector = if (syncStatus == CloudSyncStatus.SYNCED || syncStatus == CloudSyncStatus.LOCAL_SAVED) {
-                                Icons.Rounded.CloudDone
-                            } else {
-                                Icons.Rounded.CloudSync
-                            },
-                            contentDescription = stringResource(R.string.cd_save_cloud),
-                            tint = InkPrimary,
-                            modifier = Modifier.size(13.dp),
-                        )
                         Text(
                             text = syncTag,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
-                            color = InkPrimary,
+                            color = palette.inkPrimary,
                         )
                     }
                 }
-
-                // Undo / Redo / Save / Guide square pads
-                CompactHeaderIconPad(
-                    icon = Icons.AutoMirrored.Rounded.Undo,
-                    desc = stringResource(R.string.cd_undo),
-                    enabled = canUndo,
-                    tag = "undo_button",
-                    onClick = onUndo,
-                )
-                CompactHeaderIconPad(
-                    icon = Icons.AutoMirrored.Rounded.Redo,
-                    desc = stringResource(R.string.cd_redo),
-                    enabled = canRedo,
-                    tag = "redo_button",
-                    onClick = onRedo,
-                )
-                CompactHeaderIconPad(
-                    icon = Icons.Rounded.Save,
-                    desc = "Save scene",
-                    enabled = true,
-                    tag = "save_now_button",
-                    onClick = onSaveNow,
-                )
-                CompactHeaderIconPad(
-                    icon = Icons.AutoMirrored.Rounded.HelpOutline,
-                    desc = stringResource(R.string.cd_open_onboarding),
-                    enabled = true,
-                    tag = "onboarding_help_button",
-                    onClick = onOpenGuide,
-                )
             }
-            HorizontalDivider(thickness = 1.dp, color = HardwareHairline)
+
+            if (isCompactPhone) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 7.dp, vertical = 5.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        titlePill(Modifier.weight(1f))
+                        syncPill()
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        CompactHeaderActionButton(
+                            icon = if (isDarkStudio) Icons.Rounded.WbSunny else Icons.Rounded.DarkMode,
+                            shortLabel = if (isDarkStudio) "LIGHT" else "DARK",
+                            desc = if (isDarkStudio) "Switch to Light Frost studio" else "Switch to Dark Obsidian studio",
+                            enabled = true,
+                            highlighted = isDarkStudio,
+                            tag = "studio_theme_toggle",
+                            onClick = onToggleDarkStudio,
+                            modifier = Modifier.weight(1f),
+                        )
+                        CompactHeaderActionButton(
+                            icon = Icons.AutoMirrored.Rounded.Undo,
+                            shortLabel = "UNDO",
+                            desc = stringResource(R.string.cd_undo),
+                            enabled = canUndo,
+                            tag = "undo_button",
+                            onClick = onUndo,
+                            modifier = Modifier.weight(1f),
+                        )
+                        CompactHeaderActionButton(
+                            icon = Icons.AutoMirrored.Rounded.Redo,
+                            shortLabel = "REDO",
+                            desc = stringResource(R.string.cd_redo),
+                            enabled = canRedo,
+                            tag = "redo_button",
+                            onClick = onRedo,
+                            modifier = Modifier.weight(1f),
+                        )
+                        CompactHeaderActionButton(
+                            icon = Icons.Rounded.Save,
+                            shortLabel = "SAVE",
+                            desc = "Save scene",
+                            enabled = true,
+                            tag = "save_now_button",
+                            onClick = onSaveNow,
+                            modifier = Modifier.weight(1f),
+                        )
+                        CompactHeaderActionButton(
+                            icon = Icons.AutoMirrored.Rounded.HelpOutline,
+                            shortLabel = "HELP",
+                            desc = stringResource(R.string.cd_open_onboarding),
+                            enabled = true,
+                            tag = "onboarding_help_button",
+                            onClick = onOpenGuide,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                ) {
+                    titlePill(Modifier.weight(1f))
+                    syncPill()
+                    CompactHeaderIconPad(
+                        icon = if (isDarkStudio) Icons.Rounded.WbSunny else Icons.Rounded.DarkMode,
+                        desc = if (isDarkStudio) "Switch to Light Frost studio" else "Switch to Dark Obsidian studio",
+                        enabled = true,
+                        highlighted = isDarkStudio,
+                        tag = "studio_theme_toggle",
+                        onClick = onToggleDarkStudio,
+                    )
+                    CompactHeaderIconPad(
+                        icon = Icons.AutoMirrored.Rounded.Undo,
+                        desc = stringResource(R.string.cd_undo),
+                        enabled = canUndo,
+                        tag = "undo_button",
+                        onClick = onUndo,
+                    )
+                    CompactHeaderIconPad(
+                        icon = Icons.AutoMirrored.Rounded.Redo,
+                        desc = stringResource(R.string.cd_redo),
+                        enabled = canRedo,
+                        tag = "redo_button",
+                        onClick = onRedo,
+                    )
+                    CompactHeaderIconPad(
+                        icon = Icons.Rounded.Save,
+                        desc = "Save scene",
+                        enabled = true,
+                        tag = "save_now_button",
+                        onClick = onSaveNow,
+                    )
+                    CompactHeaderIconPad(
+                        icon = Icons.AutoMirrored.Rounded.HelpOutline,
+                        desc = stringResource(R.string.cd_open_onboarding),
+                        enabled = true,
+                        tag = "onboarding_help_button",
+                        onClick = onOpenGuide,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactHeaderActionButton(
+    icon: ImageVector,
+    shortLabel: String,
+    desc: String,
+    enabled: Boolean,
+    highlighted: Boolean = false,
+    tag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalFormiaPalette.current
+    val shape = RoundedCornerShape(10.dp)
+    val bg = when {
+        !enabled -> palette.glassWell.copy(alpha = 0.45f)
+        highlighted -> palette.accentLime
+        else -> palette.glassCard
+    }
+    val fg = when {
+        !enabled -> palette.inkMuted
+        highlighted -> palette.onAccentLime
+        else -> palette.inkPrimary
+    }
+    Surface(
+        shape = shape,
+        color = bg,
+        border = BorderStroke(1.dp, if (highlighted) palette.accentLime else palette.hairline),
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .defaultMinSize(minHeight = 42.dp)
+            .clip(shape)
+            .clickable(enabled = enabled, onClick = onClick)
+            .testTag(tag),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally),
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = desc,
+                tint = fg,
+                modifier = Modifier.size(15.dp),
+            )
+            Text(
+                text = shortLabel,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = fg,
+                maxLines = 1,
+                overflow = TextOverflow.Clip,
+            )
         }
     }
 }
@@ -263,16 +410,30 @@ private fun CompactHeaderIconPad(
     icon: ImageVector,
     desc: String,
     enabled: Boolean,
+    highlighted: Boolean = false,
     tag: String,
     onClick: () -> Unit,
 ) {
+    val palette = LocalFormiaPalette.current
+    val shape = RoundedCornerShape(10.dp)
+    val bg = when {
+        !enabled -> palette.glassWell.copy(alpha = 0.45f)
+        highlighted -> palette.accentLime
+        else -> palette.glassCard
+    }
+    val fg = when {
+        !enabled -> palette.inkMuted
+        highlighted -> palette.onAccentLime
+        else -> palette.inkPrimary
+    }
     Surface(
-        shape = RoundedCornerShape(7.dp),
-        color = if (enabled) HardwareCard else HardwareWell,
-        border = BorderStroke(1.dp, if (enabled) HardwareOutline else HardwareHairline),
+        shape = shape,
+        color = bg,
+        border = BorderStroke(1.dp, if (highlighted) palette.accentLime else palette.hairline),
         modifier = Modifier
-            .size(38.dp)
-            .clip(RoundedCornerShape(7.dp))
+            .minimumInteractiveComponentSize()
+            .size(44.dp)
+            .clip(shape)
             .clickable(enabled = enabled, onClick = onClick)
             .testTag(tag),
     ) {
@@ -280,15 +441,147 @@ private fun CompactHeaderIconPad(
             Icon(
                 imageVector = icon,
                 contentDescription = desc,
-                tint = if (enabled) InkPrimary else InkMuted,
-                modifier = Modifier.size(17.dp),
+                tint = fg,
+                modifier = Modifier.size(18.dp),
             )
         }
     }
 }
 
 /**
- * Dedicated zero-overlap telemetry & camera bar sitting directly under the 3D viewfinder.
+ * Floating left vertical frosted-glass geometric CAD tool rail.
+ * Sits cleanly beside the unobstructed 3D viewport with zero overlap.
+ */
+@Composable
+fun ViewportToolRail(
+    activeTool: CadTool,
+    gridSnap: Boolean,
+    sectionEnabled: Boolean,
+    isWideScreen: Boolean,
+    onSelectTool: (CadTool) -> Unit,
+    onToggleGridSnap: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalFormiaPalette.current
+    FrostedIslandSurface(
+        cornerRadius = 16.dp,
+        modifier = modifier.width(56.dp),
+    ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val tightRail = maxHeight < 350.dp
+            val itemGap = if (tightRail) 2.dp else 4.dp
+            val btnMod: androidx.compose.foundation.layout.ColumnScope.() -> Modifier = {
+                if (tightRail) {
+                    Modifier.weight(1f, fill = false).heightIn(min = 32.dp, max = 44.dp)
+                } else {
+                    Modifier
+                }
+            }
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(vertical = 5.dp, horizontal = 4.dp),
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(itemGap),
+                    modifier = if (tightRail) Modifier.weight(1f) else Modifier,
+                ) {
+                    GeometricToolRailButton(
+                        icon = Icons.Rounded.NearMe,
+                        label = "Select",
+                        selected = activeTool == CadTool.SELECT,
+                        tag = "tool_select",
+                        onClick = { onSelectTool(CadTool.SELECT) },
+                        modifier = btnMod(),
+                    )
+                    GeometricToolRailButton(
+                        icon = Icons.Rounded.OpenWith,
+                        label = "Move",
+                        selected = activeTool == CadTool.MOVE,
+                        tag = "tool_move",
+                        onClick = { onSelectTool(CadTool.MOVE) },
+                        modifier = btnMod(),
+                    )
+                    GeometricToolRailButton(
+                        icon = Icons.AutoMirrored.Rounded.RotateRight,
+                        label = "Rotate",
+                        selected = activeTool == CadTool.ROTATE,
+                        tag = "tool_rotate",
+                        onClick = { onSelectTool(CadTool.ROTATE) },
+                        modifier = btnMod(),
+                    )
+                    GeometricToolRailButton(
+                        icon = Icons.Rounded.AspectRatio,
+                        label = "Scale",
+                        selected = activeTool == CadTool.SCALE,
+                        tag = "tool_scale",
+                        onClick = { onSelectTool(CadTool.SCALE) },
+                        modifier = btnMod(),
+                    )
+                    GeometricToolRailButton(
+                        icon = Icons.Rounded.Height,
+                        label = "Extrude",
+                        selected = activeTool == CadTool.EXTRUDE,
+                        tag = "tool_extrude",
+                        onClick = { onSelectTool(CadTool.EXTRUDE) },
+                        modifier = btnMod(),
+                    )
+                    GeometricToolRailButton(
+                        icon = Icons.Rounded.Straighten,
+                        label = "Measure",
+                        selected = activeTool == CadTool.MEASURE,
+                        tag = "tool_measure",
+                        onClick = { onSelectTool(CadTool.MEASURE) },
+                        modifier = btnMod(),
+                    )
+                    if (isWideScreen) {
+                        GeometricToolRailButton(
+                            icon = Icons.Rounded.ContentCut,
+                            label = "Section Cut",
+                            selected = activeTool == CadTool.SECTION,
+                            ledColor = if (sectionEnabled) SignalCoral else null,
+                            tag = "rail_tool_section",
+                            onClick = { onSelectTool(CadTool.SECTION) },
+                            modifier = btnMod(),
+                        )
+                    }
+                }
+
+                // Bottom quick SNAP LED indicator button
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (gridSnap) palette.glassCard else palette.glassWell,
+                    border = BorderStroke(1.dp, if (gridSnap) palette.accentLime.copy(alpha = 0.85f) else palette.hairline),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(width = 44.dp, height = if (tightRail) 32.dp else 40.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onToggleGridSnap)
+                        .testTag("rail_snap_toggle"),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.GridOn,
+                            contentDescription = if (gridSnap) "Grid snap on" else "Grid snap off",
+                            tint = if (gridSnap) {
+                                if (palette.isDark) palette.accentLime else palette.inkPrimary
+                            } else {
+                                palette.inkMuted
+                            },
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Floating frosted-glass telemetry & camera preset capsule strip directly beneath the 3D viewfinder.
  */
 @Composable
 fun ViewportTelemetryStrip(
@@ -298,6 +591,7 @@ fun ViewportTelemetryStrip(
     onFrameSelection: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val palette = LocalFormiaPalette.current
     val diag = uiState.sceneDiagnostics
     val liveStatus = when {
         uiState.gizmoDeltaLabel != null -> uiState.gizmoDeltaLabel
@@ -308,83 +602,79 @@ fun ViewportTelemetryStrip(
     }
     val highlightStatus = uiState.gizmoDeltaLabel != null || uiState.toastMessage != null
 
-    Surface(
-        color = HardwareWell,
+    FrostedIslandSurface(
+        cornerRadius = 14.dp,
         modifier = modifier.fillMaxWidth(),
     ) {
-        Column {
-            HorizontalDivider(thickness = 1.dp, color = HardwareHairline)
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(44.dp)
+                .padding(horizontal = 6.dp, vertical = 3.dp),
+        ) {
+            // Live mini XYZ RGB axis triad
+            LiveAxisTriad(
+                camera = uiState.camera,
+                modifier = Modifier.size(28.dp),
+            )
+
+            // Live telemetry / delta / toast readout pill
+            Surface(
+                shape = RoundedCornerShape(9.dp),
+                color = if (highlightStatus) palette.accentLime else palette.glassWell,
+                border = BorderStroke(1.dp, if (highlightStatus) palette.accentLime else palette.hairline),
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(38.dp)
-                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                    .weight(1f)
+                    .height(28.dp)
+                    .testTag(if (uiState.gizmoDeltaLabel != null) "gizmo_delta_hud" else "telemetry_readout"),
             ) {
-                // Live mini XYZ axis triad
-                LiveAxisTriad(
-                    camera = uiState.camera,
-                    modifier = Modifier.size(26.dp),
-                )
-
-                // Live telemetry / delta / toast readout pill
-                Surface(
-                    shape = RoundedCornerShape(5.dp),
-                    color = if (highlightStatus) SignalLime else HardwareCard,
-                    border = BorderStroke(1.dp, if (highlightStatus) HardwareOutline else HardwareHairline),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(28.dp)
-                        .testTag(if (uiState.gizmoDeltaLabel != null) "gizmo_delta_hud" else "telemetry_readout"),
+                Box(
+                    contentAlignment = Alignment.CenterStart,
+                    modifier = Modifier.padding(horizontal = 7.dp),
                 ) {
-                    Box(
-                        contentAlignment = Alignment.CenterStart,
-                        modifier = Modifier.padding(horizontal = 6.dp),
-                    ) {
-                        Text(
-                            text = liveStatus.uppercase(),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = InkPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-
-                // Compact equal-weight camera preset buttons
-                CameraPreset.entries.forEach { preset ->
-                    val short = when (preset) {
-                        CameraPreset.ISO -> "ISO"
-                        CameraPreset.TOP -> "TOP"
-                        CameraPreset.FRONT -> "FRT"
-                        CameraPreset.RIGHT -> "RGT"
-                    }
-                    HardwareSegmentChip(
-                        label = short,
-                        selected = false,
-                        contentPadding = PaddingValues(horizontal = 5.dp, vertical = 2.dp),
-                        onClick = { onPreset(preset) },
+                    Text(
+                        text = liveStatus.uppercase(),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (highlightStatus) palette.onAccentLime else palette.inkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
+            }
 
+            // Compact equal-weight camera preset buttons
+            CameraPreset.entries.forEach { preset ->
+                val short = when (preset) {
+                    CameraPreset.ISO -> "ISO"
+                    CameraPreset.TOP -> "TOP"
+                    CameraPreset.FRONT -> "FRT"
+                    CameraPreset.RIGHT -> "RGT"
+                }
                 HardwareSegmentChip(
-                    label = if (uiState.camera.orthographic) "ORT" else "PRS",
-                    selected = uiState.camera.orthographic,
-                    activeFill = SignalLime,
-                    tag = "projection_toggle_button",
-                    contentPadding = PaddingValues(horizontal = 5.dp, vertical = 2.dp),
-                    onClick = onToggleProjection,
-                )
-                HardwareSegmentChip(
-                    label = "FIT",
+                    label = short,
                     selected = false,
                     contentPadding = PaddingValues(horizontal = 5.dp, vertical = 2.dp),
-                    onClick = onFrameSelection,
+                    onClick = { onPreset(preset) },
                 )
             }
-            HorizontalDivider(thickness = 1.dp, color = HardwareHairline)
+
+            HardwareSegmentChip(
+                label = if (uiState.camera.orthographic) "ORT" else "PRS",
+                selected = uiState.camera.orthographic,
+                activeFill = SignalLime,
+                tag = "projection_toggle_button",
+                contentPadding = PaddingValues(horizontal = 5.dp, vertical = 2.dp),
+                onClick = onToggleProjection,
+            )
+            HardwareSegmentChip(
+                label = "FIT",
+                selected = false,
+                contentPadding = PaddingValues(horizontal = 5.dp, vertical = 2.dp),
+                onClick = onFrameSelection,
+            )
         }
     }
 }
@@ -394,10 +684,11 @@ private fun LiveAxisTriad(
     camera: CadCamera,
     modifier: Modifier = Modifier,
 ) {
+    val palette = LocalFormiaPalette.current
     Surface(
-        shape = RoundedCornerShape(5.dp),
-        color = HardwareCard,
-        border = BorderStroke(1.dp, HardwareHairline),
+        shape = RoundedCornerShape(9.dp),
+        color = palette.glassWell,
+        border = BorderStroke(1.dp, palette.hairline),
         modifier = modifier,
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -433,8 +724,15 @@ fun AddDeckContent(
     onFinishSketch: () -> Unit,
     onClearSketch: () -> Unit,
     onCreateTextSketch: (String, Float) -> Unit,
+    onToggleInfiniteGrid: () -> Unit = {},
+    onToggleOrthoViewLock: () -> Unit = {},
+    onToggleGridSnap: () -> Unit = {},
+    onSelectSketchFilletRadius: (Float) -> Unit = {},
+    onSelectConstraintKind: (SketchConstraintKind) -> Unit = {},
+    onClearConstraintPick: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val palette = LocalFormiaPalette.current
     val activeTool = uiState.activeTool
     val selected = uiState.primarySelected
     val pointCount = uiState.draftSketchPoints.size + uiState.draftCurveControlPoints.size
@@ -475,11 +773,64 @@ fun AddDeckContent(
             HardwarePadButton("TEXT", icon = Icons.Rounded.Title, selected = activeTool == CadTool.SKETCH_TEXT, tag = "tool_sketch_text", onClick = { onSelectTool(CadTool.SKETCH_TEXT) }, modifier = Modifier.weight(1f))
         }
 
-        // Bottom Context Row: Plane & Grid OR Text Stamp OR Curve Finish
+        // Row 3: 2D Grid Edit & Constraint Tools (Dim, Trim, Extend, Fillet, Constrain)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            val compactPad = PaddingValues(horizontal = 2.dp, vertical = 5.dp)
+            HardwareSegmentChip(
+                label = "DIM",
+                selected = activeTool == CadTool.SKETCH_DIM,
+                activeFill = ElectricCyan,
+                tag = "sketch_tool_dim",
+                contentPadding = compactPad,
+                onClick = { onSelectTool(CadTool.SKETCH_DIM) },
+                modifier = Modifier.weight(1f),
+            )
+            HardwareSegmentChip(
+                label = "TRIM",
+                selected = activeTool == CadTool.SKETCH_TRIM,
+                activeFill = SignalCoral,
+                tag = "sketch_tool_trim",
+                contentPadding = compactPad,
+                onClick = { onSelectTool(CadTool.SKETCH_TRIM) },
+                modifier = Modifier.weight(1f),
+            )
+            HardwareSegmentChip(
+                label = "EXT",
+                selected = activeTool == CadTool.SKETCH_EXTEND,
+                activeFill = SignalLime,
+                tag = "sketch_tool_extend",
+                contentPadding = compactPad,
+                onClick = { onSelectTool(CadTool.SKETCH_EXTEND) },
+                modifier = Modifier.weight(1f),
+            )
+            HardwareSegmentChip(
+                label = "FILLET",
+                selected = activeTool == CadTool.SKETCH_FILLET,
+                activeFill = SignalLime,
+                tag = "sketch_tool_fillet",
+                contentPadding = compactPad,
+                onClick = { onSelectTool(CadTool.SKETCH_FILLET) },
+                modifier = Modifier.weight(1f),
+            )
+            HardwareSegmentChip(
+                label = "CONST",
+                selected = activeTool == CadTool.SKETCH_CONSTRAINT,
+                activeFill = PrecisionAmber,
+                tag = "sketch_tool_constraint",
+                contentPadding = compactPad,
+                onClick = { onSelectTool(CadTool.SKETCH_CONSTRAINT) },
+                modifier = Modifier.weight(1f),
+            )
+        }
+
+        // Bottom Context Plate: Plane & Grid OR Text Stamp OR Curve Finish
         Surface(
-            shape = RoundedCornerShape(8.dp),
-            color = HardwareCard,
-            border = BorderStroke(1.dp, HardwareHairline),
+            shape = RoundedCornerShape(12.dp),
+            color = palette.glassCard,
+            border = BorderStroke(1.dp, palette.hairline),
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
@@ -516,8 +867,11 @@ fun AddDeckContent(
                         )
                         Button(
                             onClick = { onCreateTextSketch(textDraft, textSizeMm) },
-                            colors = ButtonDefaults.buttonColors(containerColor = SignalLime, contentColor = InkPrimary),
-                            border = BorderStroke(1.dp, HardwareOutline),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = palette.accentLime,
+                                contentColor = palette.onAccentLime,
+                            ),
+                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.testTag("stamp_text_button"),
                         ) {
                             Text(if (selected?.kind == CadKind.SKETCH_TEXT) "UPD" else "STAMP", fontWeight = FontWeight.Bold)
@@ -554,26 +908,188 @@ fun AddDeckContent(
                             )
                         }
                         HardwareSegmentChip(
-                            label = "2D",
-                            selected = false,
+                            label = if (uiState.orthoViewLocked) "LOCK" else "2D",
+                            selected = uiState.orthoViewLocked,
                             tag = "sketch_align_2d_button",
-                            onClick = onAlignSketchView,
-                            modifier = Modifier.weight(0.9f),
+                            onClick = {
+                                if (uiState.orthoViewLocked) onToggleOrthoViewLock() else onAlignSketchView()
+                            },
+                            modifier = Modifier.weight(0.95f),
+                        )
+                        HardwareSegmentChip(
+                            label = if (uiState.showInfiniteGrid) "GRID" else "NO GRD",
+                            selected = uiState.showInfiniteGrid,
+                            tag = "infinite_grid_toggle_chip",
+                            onClick = onToggleInfiniteGrid,
+                            modifier = Modifier.weight(1.05f),
                         )
                         if (uiState.customSketchPlaneFrame != null) {
                             HardwareSegmentChip(
                                 label = "RST",
                                 selected = true,
-                                activeFill = SignalCoral.copy(alpha = 0.25f),
+                                activeFill = SignalCoral,
                                 tag = "clear_face_plane_button",
                                 onClick = onClearFacePlane,
-                                modifier = Modifier.weight(0.9f),
+                                modifier = Modifier.weight(0.85f),
                             )
                         }
                     }
 
-                    // Bottom line: Curve Finish / Clear OR Grid Snap Presets + hint
-                    if (activeTool.isCurveTapTool) {
+                    // Bottom line: Sketch Edit Presets OR Curve Finish / Clear OR Grid Snap Presets
+                    if (activeTool.isSketchEditTool) {
+                        when (activeTool) {
+                            CadTool.SKETCH_FILLET -> {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = "TAP CORNER",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.inkSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(end = 2.dp),
+                                    )
+                                    listOf(1f, 2f, 3f, 5f).forEach { rMm ->
+                                        val label = "R${rMm.toInt()}"
+                                        HardwareSegmentChip(
+                                            label = label,
+                                            selected = kotlin.math.abs(uiState.sketchFilletRadiusMm - rMm) < 0.1f,
+                                            activeFill = SignalLime,
+                                            tag = "sketch_fillet_r${rMm.toInt()}",
+                                            onClick = { onSelectSketchFilletRadius(rMm) },
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
+                            }
+                            CadTool.SKETCH_TRIM -> {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = "TAP EDGE TO TRIM",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.inkSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    HardwareSegmentChip(
+                                        label = if (uiState.showInfiniteGrid) "GRID" else "NO GRD",
+                                        selected = uiState.showInfiniteGrid,
+                                        tag = "sketch_edit_grid_chip",
+                                        onClick = onToggleInfiniteGrid,
+                                    )
+                                }
+                            }
+                            CadTool.SKETCH_EXTEND -> {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = "TAP END TO EXTEND",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.inkSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    HardwareSegmentChip(
+                                        label = if (uiState.showInfiniteGrid) "GRID" else "NO GRD",
+                                        selected = uiState.showInfiniteGrid,
+                                        tag = "sketch_edit_grid_chip",
+                                        onClick = onToggleInfiniteGrid,
+                                    )
+                                }
+                            }
+                            CadTool.SKETCH_DIM -> {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = "TAP EDGE / CORNER · mm / °",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.inkSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    HardwareSegmentChip(
+                                        label = if (uiState.orthoViewLocked) "LOCK" else "2D",
+                                        selected = uiState.orthoViewLocked,
+                                        tag = "sketch_edit_ortho_chip",
+                                        onClick = {
+                                            if (uiState.orthoViewLocked) onToggleOrthoViewLock() else onAlignSketchView()
+                                        },
+                                    )
+                                }
+                            }
+                            CadTool.SKETCH_CONSTRAINT -> {
+                                val cPad = PaddingValues(horizontal = 2.dp, vertical = 5.dp)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    HardwareSegmentChip(
+                                        label = "∥ PAR",
+                                        selected = uiState.activeConstraintKind == SketchConstraintKind.PARALLEL,
+                                        activeFill = ElectricCyan,
+                                        tag = "constraint_mode_parallel",
+                                        contentPadding = cPad,
+                                        onClick = { onSelectConstraintKind(SketchConstraintKind.PARALLEL) },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    HardwareSegmentChip(
+                                        label = "⊥ PERP",
+                                        selected = uiState.activeConstraintKind == SketchConstraintKind.PERPENDICULAR,
+                                        activeFill = PrecisionAmber,
+                                        tag = "constraint_mode_perpendicular",
+                                        contentPadding = cPad,
+                                        onClick = { onSelectConstraintKind(SketchConstraintKind.PERPENDICULAR) },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    HardwareSegmentChip(
+                                        label = "◎ CONC",
+                                        selected = uiState.activeConstraintKind == SketchConstraintKind.CONCENTRIC,
+                                        activeFill = SignalCoral,
+                                        tag = "constraint_mode_concentric",
+                                        contentPadding = cPad,
+                                        onClick = { onSelectConstraintKind(SketchConstraintKind.CONCENTRIC) },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    HardwareSegmentChip(
+                                        label = "= EQ",
+                                        selected = uiState.activeConstraintKind == SketchConstraintKind.EQUAL_LENGTH,
+                                        activeFill = SignalLime,
+                                        tag = "constraint_mode_equal",
+                                        contentPadding = cPad,
+                                        onClick = { onSelectConstraintKind(SketchConstraintKind.EQUAL_LENGTH) },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (uiState.pendingConstraintPick != null) {
+                                        HardwareSegmentChip(
+                                            label = "CLR",
+                                            selected = false,
+                                            tag = "constraint_pick_clear",
+                                            contentPadding = cPad,
+                                            onClick = onClearConstraintPick,
+                                        )
+                                    }
+                                }
+                            }
+                            else -> Unit
+                        }
+                    } else if (activeTool.isCurveTapTool) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -586,7 +1102,7 @@ fun AddDeckContent(
                                     else -> "TAP GRID · FINISH ($pointCount)"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = InkSecondary,
+                                color = palette.inkSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
@@ -600,12 +1116,12 @@ fun AddDeckContent(
                                 )
                             }
                             Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = if (canFinish) SignalLime else HardwareWell,
-                                border = BorderStroke(1.dp, if (canFinish) HardwareOutline else HardwareHairline),
+                                shape = RoundedCornerShape(9.dp),
+                                color = if (canFinish) palette.accentLime else palette.glassWell,
+                                border = BorderStroke(1.dp, if (canFinish) palette.accentLime else palette.hairline),
                                 modifier = Modifier
                                     .defaultMinSize(minHeight = 32.dp)
-                                    .clip(RoundedCornerShape(6.dp))
+                                    .clip(RoundedCornerShape(9.dp))
                                     .clickable(enabled = canFinish, onClick = onFinishSketch)
                                     .testTag("sketch_finish_button"),
                             ) {
@@ -614,23 +1130,33 @@ fun AddDeckContent(
                                     horizontalArrangement = Arrangement.spacedBy(3.dp),
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                 ) {
-                                    Icon(Icons.Rounded.Check, null, tint = InkPrimary, modifier = Modifier.size(13.dp))
-                                    Text("FINISH", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = InkPrimary)
+                                    val finishFg = if (canFinish) palette.onAccentLime else palette.inkMuted
+                                    Icon(Icons.Rounded.Check, null, tint = finishFg, modifier = Modifier.size(13.dp))
+                                    Text("FINISH", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = finishFg)
                                 }
                             }
                         }
                     } else {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text("GRID", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = InkSecondary)
-                            listOf(1f to "1mm", 2.5f to "2.5mm", 5f to "5mm", 10f to "10mm").forEach { (stepMm, label) ->
+                            HardwareSegmentChip(
+                                label = "Free",
+                                selected = !uiState.gridSnap,
+                                tag = "sketch_snap_free",
+                                onClick = {
+                                    if (uiState.gridSnap) onToggleGridSnap()
+                                },
+                                modifier = Modifier.weight(0.95f),
+                            )
+                            listOf(1f to "1mm", 2.5f to "2.5", 5f to "5mm", 10f to "10").forEach { (stepMm, label) ->
+                                val tagLabel = if (stepMm == 2.5f) "2.5mm" else if (stepMm == 10f) "10mm" else label
                                 HardwareSegmentChip(
                                     label = label,
                                     selected = uiState.gridSnap && kotlin.math.abs(uiState.moveSnapMm - stepMm) < 0.01f,
-                                    tag = "sketch_snap_$label",
+                                    tag = "sketch_snap_$tagLabel",
                                     onClick = { onSelectMoveSnap(stepMm) },
                                     modifier = Modifier.weight(1f),
                                 )
@@ -644,7 +1170,7 @@ fun AddDeckContent(
 }
 
 /**
- * 6-Tab Bottom Hardware Mode Switcher (Portrait / Compact layout).
+ * Floating 6-Tab Bottom Spatial Dock Bar (Portrait / Compact layout).
  */
 @Composable
 fun WorkbenchBottomTabBar(
@@ -653,42 +1179,40 @@ fun WorkbenchBottomTabBar(
     onSelectTab: (WorkbenchDeckTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Surface(
-        color = HardwareShell,
+    val palette = LocalFormiaPalette.current
+    FrostedIslandSurface(
+        cornerRadius = 16.dp,
         modifier = modifier.fillMaxWidth(),
     ) {
-        Column {
-            HorizontalDivider(thickness = 1.dp, color = HardwareHairline)
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(54.dp)
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
-            ) {
-                WorkbenchDeckTab.entries.forEach { tab ->
-                    val icon = when (tab) {
-                        WorkbenchDeckTab.TOOLS -> Icons.Rounded.Build
-                        WorkbenchDeckTab.ADD -> Icons.Rounded.AddCircleOutline
-                        WorkbenchDeckTab.TREE -> Icons.Rounded.AccountTree
-                        WorkbenchDeckTab.MODS -> Icons.Rounded.Tune
-                        WorkbenchDeckTab.STYLE -> Icons.Rounded.Palette
-                        WorkbenchDeckTab.STUDIO -> Icons.Rounded.FolderSpecial
-                    }
-                    val label = if (tab == WorkbenchDeckTab.TREE) "TREE($objectCount)" else tab.shortLabel
-                    HardwarePadButton(
-                        label = label,
-                        icon = icon,
-                        selected = activeTab == tab,
-                        activeFill = if (tab == WorkbenchDeckTab.STUDIO) BlueprintPeriwinkle.copy(alpha = 0.25f) else SignalLime,
-                        ledColor = if (activeTab == tab) InkPrimary else null,
-                        tag = "deck_tab_${tab.name.lowercase()}",
-                        minHeight = 46.dp,
-                        onClick = { onSelectTab(tab) },
-                        modifier = Modifier.weight(1f),
-                    )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(58.dp)
+                .padding(horizontal = 5.dp, vertical = 4.dp),
+        ) {
+            WorkbenchDeckTab.entries.forEach { tab ->
+                val icon = when (tab) {
+                    WorkbenchDeckTab.TOOLS -> Icons.Rounded.Build
+                    WorkbenchDeckTab.ADD -> Icons.Rounded.AddCircleOutline
+                    WorkbenchDeckTab.TREE -> Icons.Rounded.AccountTree
+                    WorkbenchDeckTab.MODS -> Icons.Rounded.Tune
+                    WorkbenchDeckTab.STYLE -> Icons.Rounded.Palette
+                    WorkbenchDeckTab.STUDIO -> Icons.Rounded.FolderSpecial
                 }
+                val label = if (tab == WorkbenchDeckTab.TREE) "TREE($objectCount)" else tab.shortLabel
+                HardwarePadButton(
+                    label = label,
+                    icon = icon,
+                    selected = activeTab == tab,
+                    activeFill = if (tab == WorkbenchDeckTab.STUDIO) palette.accentPeriwinkle else SignalLime,
+                    ledColor = if (activeTab == tab) palette.onAccentLime else null,
+                    tag = "deck_tab_${tab.name.lowercase()}",
+                    minHeight = 48.dp,
+                    onClick = { onSelectTab(tab) },
+                    modifier = Modifier.weight(1f),
+                )
             }
         }
     }

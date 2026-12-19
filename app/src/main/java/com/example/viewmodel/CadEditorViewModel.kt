@@ -13,31 +13,52 @@ import com.example.cad.CadMesh
 import com.example.cad.CadUnits
 import com.example.cad.CameraPreset
 import com.example.cad.CsgSolver
+import com.example.cad.EdgeBevelHandle
 import com.example.cad.ExportFormat
 import com.example.cad.GeometryKernel
 import com.example.cad.GizmoHandle
 import com.example.cad.HybridManifoldGeometryKernel
 import com.example.cad.IndustrialModifiers
+import com.example.cad.InfiniteGridMath
 import com.example.cad.InterchangeExporters
+import com.example.cad.IsoHolePreset
 import com.example.cad.KernelLimitException
 import com.example.cad.KernelMeshDiagnostics
 import com.example.cad.KernelOpOutcome
 import com.example.cad.KotlinDeterministicKernel
+import com.example.cad.LiveDimensionKind
 import com.example.cad.MeasurePick
 import com.example.cad.MeasureReadout
 import com.example.cad.MeasureTargetMode
 import com.example.cad.MeshBuilder
 import com.example.cad.MeshExporter
+import com.example.cad.MeshImporter
+import com.example.cad.NurbsEngine
+import com.example.cad.NurbsPreset
+import com.example.cad.NurbsSurfaceSpec
 import com.example.cad.ParametricFeatureEvaluator
 import com.example.cad.PolyBool2D
 import com.example.cad.SceneHierarchy
 import com.example.cad.SectionAxis
 import com.example.cad.SectionCutResult
 import com.example.cad.SectionCutter
+import com.example.cad.ConstraintPickRef
+import com.example.cad.ManufacturabilityEngine
+import com.example.cad.ManufacturabilityReport
+import com.example.cad.MfgProcessMode
+import com.example.cad.ParametricSketchLinkEngine
+import com.example.cad.ParametricTimeline
+import com.example.cad.ParametricTimelineEntry
+import com.example.cad.TimelineRegenStatus
 import com.example.cad.SketchConstraintSolver
 import com.example.cad.SketchCurveEngine
+import com.example.cad.SketchGeometricConstraints
+import com.example.cad.SketchGridTools
+import com.example.cad.SketchProEngine
+import com.example.cad.LiveDimensionPill
 import com.example.cad.SnapIndicator
 import com.example.cad.SnapKind
+import com.example.cad.StepExporter
 import com.example.cad.SurfacingBuilders
 import com.example.cad.Vec2
 import com.example.cad.Vec3
@@ -98,11 +119,17 @@ enum class CadTool(val label: String, val shortHint: String) {
     SKETCH_POLYLINE("Line", "Tap points on 2D grid, tap Finish"),
     SKETCH_ARC("Arc", "Tap 3 points (Start -> Mid -> End) on 2D grid"),
     SKETCH_SPLINE("Spline", "Tap control points for smooth spline"),
+    SKETCH_DIM("Dim", "Tap any sketch edge or corner to edit mm / °"),
+    SKETCH_TRIM("Trim", "Tap overhanging segment on 2D grid to trim"),
+    SKETCH_EXTEND("Extend", "Tap segment end to extend to boundary or grid"),
+    SKETCH_FILLET("2D Fillet", "Tap any sketch corner to round with radius R"),
+    SKETCH_CONSTRAINT("Constrain", "Tap 2 sketch edges or profiles to apply ∥ ⊥ ◎ ="),
     SKETCH_TEXT("Text", "Stamp 2D vector text onto active plane"),
     EXTRUDE("Extrude", "Push/pull sketch or solid height"),
     REVOLVE("Revolve", "Lathe closed profile around Y or X axis"),
     LOFT("Loft", "Skin selected cross-sections into smooth solid"),
     SWEEP("Sweep", "Sweep cross-section along 3D Bishop-framed rail"),
+    NURBS("NURBS", "Sculpt rational B-spline surface with weights & degree"),
     FILLET("Fillet", "Round edges with G1 circular blend"),
     CHAMFER("Chamfer", "Bevel edges with crisp G0 facet"),
     SECTION("Section", "Slice solids with live 45° hatched plane"),
@@ -113,10 +140,22 @@ enum class CadTool(val label: String, val shortHint: String) {
             this == SKETCH_CIRCLE ||
             this == SKETCH_POLYLINE ||
             this == SKETCH_ARC ||
-            this == SKETCH_SPLINE
+            this == SKETCH_SPLINE ||
+            this == SKETCH_DIM ||
+            this == SKETCH_TRIM ||
+            this == SKETCH_EXTEND ||
+            this == SKETCH_FILLET ||
+            this == SKETCH_CONSTRAINT
 
     val isCurveTapTool: Boolean
         get() = this == SKETCH_POLYLINE || this == SKETCH_ARC || this == SKETCH_SPLINE
+
+    val isSketchEditTool: Boolean
+        get() = this == SKETCH_DIM ||
+            this == SKETCH_TRIM ||
+            this == SKETCH_EXTEND ||
+            this == SKETCH_FILLET ||
+            this == SKETCH_CONSTRAINT
 }
 
 enum class TransformAxis(val label: String) {
@@ -124,6 +163,12 @@ enum class TransformAxis(val label: String) {
     X("X"),
     Y("Y"),
     Z("Z"),
+}
+
+enum class CameraNavMode(val label: String) {
+    ORBIT("Orbit"),
+    PAN("Pan"),
+    ZOOM("Zoom"),
 }
 
 enum class CloudSyncStatus(val label: String) {
@@ -149,17 +194,33 @@ data class CadEditorUiState(
     val moveSnapMm: Float = 2.5f,
     val rotateSnapDeg: Float = 15f,
     val scaleSnapStep: Float = 0.25f,
+    val bevelSnapStepMm: Float = 0.5f,
+    val isDraggingEdgeBevel: Boolean = false,
     val sketchPlane: SketchPlane = SketchPlane.XZ,
     val customSketchPlaneFrame: SketchPlaneFrame? = null,
     val draftSketchPoints: List<Vec3> = emptyList(),
     val draftCurveControlPoints: List<Vec3> = emptyList(),
+    val selectedSketchEdgeIndex: Int = 0,
+    val sketchFilletRadiusMm: Float = 2.0f,
+    val activeConstraintKind: SketchConstraintKind = SketchConstraintKind.PARALLEL,
+    val pendingConstraintPick: ConstraintPickRef? = null,
+    val manufacturabilityReport: ManufacturabilityReport? = null,
+    val lastRebuiltLinkedCount: Int = 0,
+    val showOverhangHeatmap: Boolean = false,
+    val mfgProcessMode: MfgProcessMode = MfgProcessMode.FDM,
+    val timelineEntries: List<ParametricTimelineEntry> = emptyList(),
+    val timelineCursor: Int = -1,
     val shadingMode: ShadingMode = ShadingMode.MATCAP,
     val matcapPreset: MatcapPreset = MatcapPreset.TITANIUM,
     val gridSnap: Boolean = true,
+    val showInfiniteGrid: Boolean = true,
     val vertexSnap: Boolean = true,
     val axisSnapEnabled: Boolean = true,
     val snapIndicator: SnapIndicator? = null,
     val camera: CadCamera = CadCamera(),
+    val orthoViewLocked: Boolean = false,
+    val cameraNavMode: CameraNavMode = CameraNavMode.ORBIT,
+    val leftHandedPhone: Boolean = false,
     val multiSelectMode: Boolean = false,
     val pendingBooleanOp: BooleanOperation? = null,
     val isBooleanRunning: Boolean = false,
@@ -180,6 +241,7 @@ data class CadEditorUiState(
     val cloudConflict: CloudSyncConflict? = null,
     val stylusActive: Boolean = false,
     val stylusPressure: Float = 1.0f,
+    val isIsolated: Boolean = false,
     val toastMessage: String? = null,
 ) {
     val primarySelected: CadObjectDescriptor?
@@ -221,6 +283,7 @@ class CadEditorViewModel(
     private var onboardingAutoCheckDone = false
     private val undoStack = ArrayDeque<List<CadObjectDescriptor>>()
     private val redoStack = ArrayDeque<List<CadObjectDescriptor>>()
+    private var preIsolateVisibility: Map<String, Boolean>? = null
     private var autoSaveJob: Job? = null
     private var remoteReloadJob: Job? = null
     private val saveMutex = Mutex()
@@ -257,7 +320,6 @@ class CadEditorViewModel(
         }
         if (manifoldKernel == null) {
             val kernel = WebViewManifoldKernel.create(appContext)
-            kernel.prewarm()
             manifoldKernel = kernel
             geometryKernel = kernel
         }
@@ -625,25 +687,71 @@ class CadEditorViewModel(
         }
         val validIds = newObjects.mapTo(HashSet(newObjects.size)) { it.objId }
         val cleanedSelection = newSelectedIds.filter { it in validIds }
-        val newMeshes = rebuildChangedMeshes(prev, currentState.meshes, newObjects)
+        val linkResult = ParametricSketchLinkEngine.propagateSketchLinks(prev, newObjects)
+        val propagatedObjects = linkResult.updatedObjects
+        val rebuiltCount = linkResult.rebuiltSolidIds.size
+        val newMeshes = rebuildChangedMeshes(prev, currentState.meshes, propagatedObjects)
         val diagnostics = if (liveInteractive) {
             currentState.sceneDiagnostics
         } else {
-            CadKernelMath.inspectScene(newObjects, newMeshes)
+            CadKernelMath.inspectScene(propagatedObjects, newMeshes)
+        }
+        val mfgReport = if (liveInteractive) {
+            currentState.manufacturabilityReport
+        } else {
+            ManufacturabilityEngine.analyzeSelectionOrScene(
+                propagatedObjects,
+                newMeshes,
+                cleanedSelection,
+                processMode = currentState.mfgProcessMode,
+            )
+        }
+        val enrichedToast = when {
+            rebuiltCount > 0 && toast != null ->
+                "$toast · Updated $rebuiltCount linked solid${if (rebuiltCount == 1) "" else "s"}"
+            rebuiltCount > 0 ->
+                "Updated $rebuiltCount linked solid${if (rebuiltCount == 1) "" else "s"}"
+            else -> toast
+        }
+        val (nextTimeline, nextCursor) = if (liveInteractive || !recordUndo) {
+            currentState.timelineEntries to currentState.timelineCursor
+        } else {
+            val tlLabel = (toast ?: "Scene edit").take(38)
+            val tlDetail = buildString {
+                if (rebuiltCount > 0) append("Rebuilt $rebuiltCount solid${if (rebuiltCount == 1) "" else "s"}")
+                if (mfgReport != null) {
+                    if (isNotEmpty()) append(" · ")
+                    append(mfgReport.shortBadge)
+                }
+            }
+            ParametricTimeline.append(
+                entries = currentState.timelineEntries,
+                cursor = currentState.timelineCursor,
+                label = tlLabel,
+                detail = tlDetail,
+                regenStatus = ParametricTimeline.statusFrom(rebuiltCount, mfgReport),
+                rebuiltSolidCount = rebuiltCount,
+                snapshotObjects = propagatedObjects,
+                snapshotSelectedIds = cleanedSelection,
+            )
         }
         isDirty = true
 
         _uiState.update {
             it.copy(
-                objects = newObjects,
+                objects = propagatedObjects,
                 meshes = newMeshes,
                 selectedIds = cleanedSelection,
                 sceneDiagnostics = diagnostics,
+                manufacturabilityReport = mfgReport,
+                lastRebuiltLinkedCount = rebuiltCount,
+                timelineEntries = nextTimeline,
+                timelineCursor = nextCursor,
                 sectionResult = if (liveInteractive) {
                     it.sectionResult
                 } else {
                     computeSectionIfActive(
-                        newObjects,
+                        propagatedObjects,
                         newMeshes,
                         it.sectionEnabled,
                         it.sectionAxis,
@@ -655,7 +763,7 @@ class CadEditorViewModel(
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
                 syncStatus = CloudSyncStatus.DIRTY,
-                toastMessage = toast ?: it.toastMessage,
+                toastMessage = enrichedToast ?: it.toastMessage,
             )
         }
         if (!liveInteractive) {
@@ -667,6 +775,12 @@ class CadEditorViewModel(
     fun finalizeInteractiveDiagnostics() {
         val state = _uiState.value
         val diagnostics = CadKernelMath.inspectScene(state.objects, state.meshes)
+        val mfgReport = ManufacturabilityEngine.analyzeSelectionOrScene(
+            state.objects,
+            state.meshes,
+            state.selectedIds,
+            processMode = state.mfgProcessMode,
+        )
         val sec = computeSectionIfActive(
             state.objects,
             state.meshes,
@@ -677,6 +791,7 @@ class CadEditorViewModel(
         _uiState.update {
             it.copy(
                 sceneDiagnostics = diagnostics,
+                manufacturabilityReport = mfgReport,
                 sectionResult = sec,
             )
         }
@@ -775,14 +890,19 @@ class CadEditorViewModel(
         val meshes = rebuildChangedMeshes(cur.objects, cur.meshes, prev)
         val diagnostics = CadKernelMath.inspectScene(prev, meshes)
         val validIds = prev.mapTo(HashSet(prev.size)) { it.objId }
+        val nextSelected = cur.selectedIds.filter { id -> id in validIds }
+        val mfgReport = ManufacturabilityEngine.analyzeSelectionOrScene(prev, meshes, nextSelected, processMode = cur.mfgProcessMode)
+        val nextCursor = if (cur.timelineEntries.isEmpty()) -1 else (cur.timelineCursor - 1).coerceAtLeast(-1)
         isDirty = true
         _uiState.update {
             it.copy(
                 objects = prev,
                 meshes = meshes,
                 sceneDiagnostics = diagnostics,
+                manufacturabilityReport = mfgReport,
+                timelineCursor = nextCursor,
                 sectionResult = computeSectionIfActive(prev, meshes, it.sectionEnabled, it.sectionAxis, it.sectionOffsetUnits),
-                selectedIds = it.selectedIds.filter { id -> id in validIds },
+                selectedIds = nextSelected,
                 measurePicks = emptyList(),
                 measureReadout = null,
                 canUndo = undoStack.isNotEmpty(),
@@ -802,14 +922,19 @@ class CadEditorViewModel(
         val meshes = rebuildChangedMeshes(cur.objects, cur.meshes, next)
         val diagnostics = CadKernelMath.inspectScene(next, meshes)
         val validIds = next.mapTo(HashSet(next.size)) { it.objId }
+        val nextSelected = cur.selectedIds.filter { id -> id in validIds }
+        val mfgReport = ManufacturabilityEngine.analyzeSelectionOrScene(next, meshes, nextSelected, processMode = cur.mfgProcessMode)
+        val nextCursor = if (cur.timelineEntries.isEmpty()) -1 else (cur.timelineCursor + 1).coerceAtMost(cur.timelineEntries.lastIndex)
         isDirty = true
         _uiState.update {
             it.copy(
                 objects = next,
                 meshes = meshes,
                 sceneDiagnostics = diagnostics,
+                manufacturabilityReport = mfgReport,
+                timelineCursor = nextCursor,
                 sectionResult = computeSectionIfActive(next, meshes, it.sectionEnabled, it.sectionAxis, it.sectionOffsetUnits),
-                selectedIds = it.selectedIds.filter { id -> id in validIds },
+                selectedIds = nextSelected,
                 measurePicks = emptyList(),
                 measureReadout = null,
                 canUndo = undoStack.isNotEmpty(),
@@ -927,12 +1052,48 @@ class CadEditorViewModel(
         scheduleAutoSave()
     }
 
+    fun toggleInfiniteGrid() {
+        _uiState.update {
+            val nextVisible = !it.showInfiniteGrid
+            it.copy(
+                showInfiniteGrid = nextVisible,
+                toastMessage = if (nextVisible) "Infinite grid ON" else "Infinite grid OFF",
+            )
+        }
+    }
+
+    fun setShowInfiniteGrid(visible: Boolean) {
+        _uiState.update {
+            it.copy(
+                showInfiniteGrid = visible,
+                toastMessage = if (visible) "Infinite grid ON" else "Infinite grid OFF",
+            )
+        }
+    }
+
+    fun cycleSnapPreset() {
+        isDirty = true
+        _uiState.update {
+            val (nextGridSnap, nextMm) = InfiniteGridMath.nextSnapPreset(it.gridSnap, it.moveSnapMm)
+            val label = InfiniteGridMath.formatSnapLabel(nextGridSnap, nextMm)
+            it.copy(
+                gridSnap = nextGridSnap,
+                moveSnapMm = nextMm,
+                syncStatus = CloudSyncStatus.DIRTY,
+                toastMessage = if (nextGridSnap) "Grid snap: $label" else "Grid snap: Free",
+            )
+        }
+        persistLocalDraftAsync(unsynced = true)
+        scheduleAutoSave()
+    }
+
     fun toggleProjection() {
         isDirty = true
         _uiState.update {
             val nextOrtho = !it.camera.orthographic
             it.copy(
                 camera = it.camera.copy(orthographic = nextOrtho),
+                orthoViewLocked = if (nextOrtho) it.orthoViewLocked else false,
                 syncStatus = CloudSyncStatus.DIRTY,
                 toastMessage = if (nextOrtho) "Orthographic camera" else "Perspective camera",
             )
@@ -941,19 +1102,58 @@ class CadEditorViewModel(
         scheduleAutoSave()
     }
 
+    fun toggleOrthoViewLock() {
+        val state = _uiState.value
+        if (state.orthoViewLocked) {
+            _uiState.update {
+                it.copy(
+                    orthoViewLocked = false,
+                    toastMessage = "2D Ortho unlocked",
+                )
+            }
+        } else {
+            val preset = InfiniteGridMath.orthoPresetForPlane(state.sketchPlane)
+            _uiState.update {
+                it.copy(
+                    camera = it.camera.copy(
+                        target = state.customSketchPlaneFrame?.origin ?: it.camera.target,
+                        yawDeg = preset.yaw,
+                        pitchDeg = preset.pitch,
+                        orthographic = true,
+                    ),
+                    orthoViewLocked = true,
+                    showInfiniteGrid = true,
+                    toastMessage = "2D Ortho locked (${state.activeSketchFrame.label})",
+                )
+            }
+        }
+    }
+
+    fun setOrthoViewLocked(locked: Boolean) {
+        if (locked == _uiState.value.orthoViewLocked) return
+        toggleOrthoViewLock()
+    }
+
     fun applyCameraPreset(preset: CameraPreset) {
         _uiState.update {
+            val unlockTo3D = preset == CameraPreset.ISO
             it.copy(
                 camera = it.camera.copy(
                     yawDeg = preset.yaw,
                     pitchDeg = preset.pitch,
+                    orthographic = if (unlockTo3D && it.orthoViewLocked) false else it.camera.orthographic,
                 ),
+                orthoViewLocked = if (unlockTo3D) false else it.orthoViewLocked,
+                toastMessage = if (unlockTo3D && it.orthoViewLocked) "3D Perspective (unlocked)" else it.toastMessage,
             )
         }
     }
 
     fun orbitCamera(deltaX: Float, deltaY: Float) {
         _uiState.update {
+            if (it.orthoViewLocked) {
+                return@update it
+            }
             val nextYaw = it.camera.yawDeg - deltaX * 0.35f
             val nextPitch = (it.camera.pitchDeg + deltaY * 0.35f).coerceIn(
                 CadCamera.MIN_TURNTABLE_PITCH_DEG,
@@ -978,6 +1178,32 @@ class CadEditorViewModel(
             val cam = it.camera
             val nextDist = (cam.distance / scaleFactor).coerceIn(0.6f, 250f)
             it.copy(camera = cam.copy(distance = nextDist))
+        }
+    }
+
+    fun setCameraNavMode(mode: CameraNavMode) {
+        _uiState.update {
+            it.copy(
+                cameraNavMode = mode,
+                toastMessage = "1-finger drag: ${mode.label}",
+            )
+        }
+    }
+
+    fun cycleCameraNavMode() {
+        val order = CameraNavMode.entries
+        val cur = _uiState.value.cameraNavMode
+        val next = order[(cur.ordinal + 1) % order.size]
+        setCameraNavMode(next)
+    }
+
+    fun toggleLeftHandedPhone() {
+        _uiState.update {
+            val next = !it.leftHandedPhone
+            it.copy(
+                leftHandedPhone = next,
+                toastMessage = if (next) "Left-thumb layout" else "Right-thumb layout",
+            )
         }
     }
 
@@ -1072,6 +1298,7 @@ class CadEditorViewModel(
                 ),
                 draftSketchPoints = if (tool.isCurveTapTool) bakedBase else emptyList(),
                 draftCurveControlPoints = if (tool == state.activeTool && tool.isCurveTapTool) state.draftCurveControlPoints else emptyList(),
+                pendingConstraintPick = if (tool == CadTool.SKETCH_CONSTRAINT) state.pendingConstraintPick else null,
                 pendingBooleanOp = null,
             )
         }
@@ -1083,13 +1310,28 @@ class CadEditorViewModel(
 
     fun setSketchPlane(plane: SketchPlane) {
         _uiState.update {
+            val nextCamera = if (it.orthoViewLocked) {
+                val preset = InfiniteGridMath.orthoPresetForPlane(plane)
+                it.camera.copy(
+                    yawDeg = preset.yaw,
+                    pitchDeg = preset.pitch,
+                    orthographic = true,
+                )
+            } else {
+                it.camera
+            }
             it.copy(
                 sketchPlane = plane,
                 customSketchPlaneFrame = null,
                 draftSketchPoints = emptyList(),
                 draftCurveControlPoints = emptyList(),
                 snapIndicator = null,
-                toastMessage = "Sketch plane: ${plane.label}",
+                camera = nextCamera,
+                toastMessage = if (it.orthoViewLocked) {
+                    "2D Ortho locked (${plane.label})"
+                } else {
+                    "Sketch plane: ${plane.label}"
+                },
             )
         }
     }
@@ -1137,11 +1379,7 @@ class CadEditorViewModel(
 
     fun alignCameraToSketchPlane() {
         val state = _uiState.value
-        val preset = when (state.sketchPlane) {
-            SketchPlane.XZ -> CameraPreset.TOP
-            SketchPlane.XY -> CameraPreset.FRONT
-            SketchPlane.YZ -> CameraPreset.RIGHT
-        }
+        val preset = InfiniteGridMath.orthoPresetForPlane(state.sketchPlane)
         _uiState.update {
             it.copy(
                 camera = it.camera.copy(
@@ -1150,7 +1388,9 @@ class CadEditorViewModel(
                     pitchDeg = preset.pitch,
                     orthographic = true,
                 ),
-                toastMessage = "2D Orthographic view (${state.activeSketchFrame.label})",
+                orthoViewLocked = true,
+                showInfiniteGrid = true,
+                toastMessage = "2D Ortho locked (${state.activeSketchFrame.label})",
             )
         }
     }
@@ -1708,6 +1948,23 @@ class CadEditorViewModel(
                     colorHex = 0xFF34D399L,
                 )
             }
+            CadKind.NURBS_SURFACE -> {
+                val spec = NurbsSurfaceSpec(preset = NurbsPreset.WAVE)
+                CadObjectDescriptor(
+                    objId = "nurbs_${System.currentTimeMillis()}",
+                    name = "NURBS Wave $idx",
+                    kind = CadKind.NURBS_SURFACE,
+                    parentId = activeGroupId,
+                    posX = offset,
+                    posY = 0f,
+                    posZ = 0f,
+                    width = spec.widthUnits,
+                    depth = spec.depthUnits,
+                    height = spec.crownLiftMm / 10f,
+                    surfacingData = NurbsEngine.packSpec(spec),
+                    colorHex = 0xFF818CF8L,
+                )
+            }
             CadKind.GROUP -> {
                 createGroup(groupSelected = false)
                 return
@@ -1723,6 +1980,123 @@ class CadEditorViewModel(
             newObjects = expandedList + obj,
             newSelectedIds = listOf(obj.objId),
             toast = "Added ${obj.name}",
+        )
+    }
+
+    fun spawnNurbsSurface(preset: NurbsPreset = NurbsPreset.WAVE) {
+        val state = _uiState.value
+        val activeGroupId = state.primarySelected?.let { sel ->
+            if (sel.kind == CadKind.GROUP) sel.objId else sel.parentId
+        }
+        val offset = ((state.objects.size % 5) - 2) * 0.55f
+        val idx = state.objects.count { it.kind == CadKind.NURBS_SURFACE } + 1
+        val spec = NurbsSurfaceSpec(preset = preset)
+        val obj = CadObjectDescriptor(
+            objId = "nurbs_${System.currentTimeMillis()}",
+            name = "NURBS ${preset.label} $idx",
+            kind = CadKind.NURBS_SURFACE,
+            parentId = activeGroupId,
+            posX = offset,
+            posY = 0f,
+            posZ = 0f,
+            width = spec.widthUnits,
+            depth = spec.depthUnits,
+            height = spec.crownLiftMm / 10f,
+            surfacingData = NurbsEngine.packSpec(spec),
+            colorHex = 0xFF818CF8L,
+        )
+        val expandedList = if (activeGroupId != null) {
+            state.objects.map { if (it.objId == activeGroupId) it.copy(collapsed = false) else it }
+        } else {
+            state.objects
+        }
+        _uiState.update { it.copy(activeTool = CadTool.NURBS) }
+        commitObjectsChange(
+            newObjects = expandedList + obj,
+            newSelectedIds = listOf(obj.objId),
+            toast = "Added ${obj.name}",
+        )
+    }
+
+    fun updateSelectedNurbs(
+        liveInteractive: Boolean = false,
+        transform: (NurbsSurfaceSpec) -> NurbsSurfaceSpec,
+    ) {
+        val selected = _uiState.value.primarySelected ?: return
+        if (selected.kind != CadKind.NURBS_SURFACE) return
+        val current = NurbsEngine.unpackSpec(selected.surfacingData) ?: NurbsSurfaceSpec()
+        val updated = transform(current).copy(controlNet = emptyList())
+        val packed = NurbsEngine.packSpec(updated)
+        updateSelectedWithLivePreview(liveInteractive = liveInteractive) { obj ->
+            if (obj.objId == selected.objId) {
+                obj.copy(
+                    surfacingData = packed,
+                    width = updated.widthUnits,
+                    depth = updated.depthUnits,
+                    height = (updated.crownLiftMm / 10f).coerceAtLeast(0.2f),
+                )
+            } else {
+                obj
+            }
+        }
+    }
+
+    fun updateNurbsById(
+        objId: String,
+        liveInteractive: Boolean = false,
+        transform: (NurbsSurfaceSpec) -> NurbsSurfaceSpec,
+    ) {
+        val state = _uiState.value
+        val target = state.objects.firstOrNull { it.objId == objId && it.kind == CadKind.NURBS_SURFACE } ?: return
+        val current = NurbsEngine.unpackSpec(target.surfacingData) ?: NurbsSurfaceSpec()
+        val updated = transform(current).copy(controlNet = emptyList())
+        val packed = NurbsEngine.packSpec(updated)
+        val nextObjects = state.objects.map { obj ->
+            if (obj.objId == objId) {
+                obj.copy(
+                    surfacingData = packed,
+                    width = updated.widthUnits,
+                    depth = updated.depthUnits,
+                    height = (updated.crownLiftMm / 10f).coerceAtLeast(0.2f),
+                )
+            } else {
+                obj
+            }
+        }
+        commitObjectsChange(
+            newObjects = nextObjects,
+            newSelectedIds = state.selectedIds,
+            recordUndo = !liveInteractive,
+            liveInteractive = liveInteractive,
+            toast = if (liveInteractive) null else "Updated NURBS ${target.name}",
+        )
+    }
+
+    fun convertSelectedSplineToNurbsSurface() {
+        val selected = _uiState.value.primarySelected ?: return
+        if (!selected.kind.isSketchKind || selected.sketchPoints.size < 6) {
+            showMessage("Select a spline or closed sketch first")
+            return
+        }
+        val spec = NurbsEngine.buildSurfaceSpecFromSpline(selected.sketchPoints)
+        val idx = _uiState.value.objects.count { it.kind == CadKind.NURBS_SURFACE } + 1
+        val obj = CadObjectDescriptor(
+            objId = "nurbs_${System.currentTimeMillis()}",
+            name = "NURBS Ribbon $idx",
+            kind = CadKind.NURBS_SURFACE,
+            parentId = selected.parentId,
+            posX = selected.posX,
+            posY = selected.posY,
+            posZ = selected.posZ,
+            surfacingData = NurbsEngine.packSpec(spec),
+            colorHex = 0xFF818CF8L,
+            parametricSpec = ParametricSketchLinkEngine.createNurbsLinkSpec(selected),
+        )
+        _uiState.update { it.copy(activeTool = CadTool.NURBS) }
+        commitObjectsChange(
+            newObjects = _uiState.value.objects + obj,
+            newSelectedIds = listOf(obj.objId),
+            toast = "Linked NURBS surface from ${selected.name}",
         )
     }
 
@@ -2016,7 +2390,17 @@ class CadEditorViewModel(
         } else {
             listOf(objId)
         }
-        _uiState.update { it.copy(selectedIds = next) }
+        _uiState.update {
+            it.copy(
+                selectedIds = next,
+                manufacturabilityReport = ManufacturabilityEngine.analyzeSelectionOrScene(
+                    it.objects,
+                    it.meshes,
+                    next,
+                    processMode = it.mfgProcessMode,
+                ),
+            )
+        }
     }
 
     fun triggerBoolean(op: BooleanOperation) {
@@ -2161,17 +2545,24 @@ class CadEditorViewModel(
         else -> false
     }
 
-    fun maxBevelFor(obj: CadObjectDescriptor): Float = when (obj.kind) {
-        CadKind.BOX -> (min(obj.width, min(obj.height, obj.depth)) * 0.5f * 0.45f).coerceIn(0.1f, 0.75f)
-        CadKind.CYLINDER -> (min(obj.radius * 0.4f, obj.height * 0.5f * 0.4f)).coerceIn(0.1f, 0.65f)
-        CadKind.CONE -> (min(obj.radius * 0.35f, obj.height * 0.25f)).coerceIn(0.1f, 0.55f)
-        CadKind.SKETCH_RECT,
-        CadKind.SKETCH_CIRCLE,
-        CadKind.SKETCH_POLYLINE,
-        CadKind.SKETCH_ARC,
-        CadKind.SKETCH_SPLINE ->
-            (obj.extrudeHeight * 0.35f).coerceIn(0.1f, 0.6f)
-        else -> 0.5f
+    fun maxBevelFor(obj: CadObjectDescriptor): Float = EdgeBevelHandle.computeMaxBevelUnits(obj)
+
+    fun setBevelSnapStepMm(stepMm: Float) {
+        _uiState.update { it.copy(bevelSnapStepMm = stepMm.coerceIn(0.05f, 5f)) }
+    }
+
+    fun nudgeEdgeBevel(deltaMm: Float) {
+        val state = _uiState.value
+        val target = state.primarySelected ?: return
+        if (!supportsEdgeBevel(target)) return
+        val isFillet = state.activeTool != CadTool.CHAMFER
+        val maxVal = maxBevelFor(target)
+        val current = if (isFillet) target.filletRadius else target.chamferAmount
+        val next = (current + deltaMm / CadKernelMath.UNITS_TO_MM).coerceIn(0f, maxVal)
+        updateSelectedWithLivePreview(recordUndoNow = true) { obj ->
+            if (isFillet) obj.copy(filletRadius = next, chamferAmount = 0f)
+            else obj.copy(chamferAmount = next, filletRadius = 0f)
+        }
     }
 
     fun captureUndoForSlider() {
@@ -2213,6 +2604,7 @@ class CadEditorViewModel(
             it.copy(
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
+                isDraggingEdgeBevel = true,
                 gizmoDeltaLabel = label,
             )
         }
@@ -2233,12 +2625,13 @@ class CadEditorViewModel(
         } else {
             1.0f
         }
-        val raw = (startVal + (totalDeltaPx * pressureGain) / 260f).coerceIn(0f, maxVal)
-        val snapped = if (state.gridSnap) {
-            (round(raw * 20f) / 20f).coerceIn(0f, maxVal) // 0.5 mm increments
-        } else {
-            raw
-        }
+        val raw = (startVal + (totalDeltaPx * pressureGain) / EdgeBevelHandle.DRAG_PX_PER_UNIT_DEFAULT).coerceIn(0f, maxVal)
+        val snapped = EdgeBevelHandle.snapBevelUnits(
+            rawUnits = raw,
+            maxUnits = maxVal,
+            stepMm = state.bevelSnapStepMm,
+            snapEnabled = state.gridSnap,
+        )
 
         val updated = if (isFillet) {
             startObj.copy(filletRadius = snapped, chamferAmount = 0f)
@@ -2248,16 +2641,16 @@ class CadEditorViewModel(
         val nextList = state.objects.map { if (it.objId == startObj.objId) updated else it }
         commitObjectsChange(nextList, state.selectedIds, recordUndo = false, liveInteractive = true)
         val label = if (isFillet) {
-            String.format(Locale.US, "Fillet R %.1f mm", snapped * 10f)
+            "Fillet ${EdgeBevelHandle.formatLabel(true, snapped)}"
         } else {
-            String.format(Locale.US, "Chamfer %.1f mm", snapped * 10f)
+            "Chamfer ${EdgeBevelHandle.formatLabel(false, snapped)}"
         }
         _uiState.update { it.copy(gizmoDeltaLabel = label) }
     }
 
     fun endEdgeBevelDrag() {
         bevelDragStartObj = null
-        _uiState.update { it.copy(gizmoDeltaLabel = null) }
+        _uiState.update { it.copy(isDraggingEdgeBevel = false, gizmoDeltaLabel = null) }
         finalizeInteractiveDiagnostics()
     }
 
@@ -2515,38 +2908,7 @@ class CadEditorViewModel(
             return
         }
         if (selected != null && selected.kind.isSketchKind && selected.kind != CadKind.SKETCH_TEXT) {
-            val pts2D: List<Float> = when (selected.kind) {
-                CadKind.SKETCH_RECT -> {
-                    val hw = max(0.25f, selected.width * 0.5f)
-                    val hd = max(0.25f, selected.depth * 0.5f)
-                    val offsetR = max(0.35f, abs(selected.posX) + hw + 0.25f)
-                    listOf(
-                        offsetR - hw, -hd,
-                        offsetR + hw, -hd,
-                        offsetR + hw, hd,
-                        offsetR - hw, hd,
-                    )
-                }
-                CadKind.SKETCH_CIRCLE -> {
-                    val r = max(0.2f, selected.radius)
-                    val offsetR = max(0.35f + r, abs(selected.posX) + r)
-                    (0 until 18).flatMap { i ->
-                        val a = (i / 18f) * (2f * PI.toFloat())
-                        listOf(offsetR + cos(a) * r, sin(a) * r)
-                    }
-                }
-                else -> {
-                    val raw = selected.sketchPoints
-                    val out = ArrayList<Float>(raw.size)
-                    var i = 0
-                    while (i + 1 < raw.size) {
-                        out.add(abs(raw[i]) + 0.55f)
-                        out.add(raw[i + 1])
-                        i += 2
-                    }
-                    out
-                }
-            }
+            val pts2D = ParametricSketchLinkEngine.extractRevolveProfile2D(selected)
             val revObj = CadObjectDescriptor(
                 objId = "revolve_${System.currentTimeMillis()}",
                 name = "${selected.name} Revolve".take(64),
@@ -2559,11 +2921,12 @@ class CadEditorViewModel(
                 revolveAxis = if (axis == "X") "X" else "Y",
                 sketchPoints = pts2D,
                 colorHex = 0xFFF59E0BL,
+                parametricSpec = ParametricSketchLinkEngine.createRevolveLinkSpec(selected, angleDeg, axis),
             )
             commitObjectsChange(
                 newObjects = state.objects + revObj,
                 newSelectedIds = listOf(revObj.objId),
-                toast = "Revolved ${selected.name} (${angleDeg.toInt()}° around $axis)",
+                toast = "Linked Revolve of ${selected.name} (${angleDeg.toInt()}° around $axis)",
             )
             return
         }
@@ -2577,9 +2940,8 @@ class CadEditorViewModel(
         }
         if (sketchObjs.size >= 2) {
             val loops = sketchObjs.mapNotNull { sk ->
-                val mesh = state.meshes[sk.objId]
-                mesh?.sketchLoops?.firstOrNull()?.takeIf { it.size >= 3 }
-                    ?: mesh?.edges?.map { it.a }?.takeIf { it.size >= 3 }
+                ParametricSketchLinkEngine.extractWorldLoop3D(sk).takeIf { it.size >= 3 }
+                    ?: state.meshes[sk.objId]?.sketchLoops?.firstOrNull()?.takeIf { it.size >= 3 }
             }.sortedBy { ring -> ring.map { it.y }.average() }
             if (loops.size >= 2) {
                 val loftObj = CadObjectDescriptor(
@@ -2589,24 +2951,27 @@ class CadEditorViewModel(
                     parentId = sketchObjs.first().parentId,
                     surfacingData = SurfacingBuilders.packLoftSections(loops),
                     colorHex = 0xFF38BDF8L,
+                    parametricSpec = ParametricSketchLinkEngine.createLoftLinkSpec(sketchObjs),
                 )
                 commitObjectsChange(
                     newObjects = state.objects + loftObj,
                     newSelectedIds = listOf(loftObj.objId),
-                    toast = "Lofted ${loops.size} selected sketches",
+                    toast = "Linked Loft from ${loops.size} sketches",
                 )
                 return
             }
         }
         val single = sketchObjs.firstOrNull()
         if (single != null) {
-            val baseLoop = state.meshes[single.objId]?.sketchLoops?.firstOrNull()
+            val baseLoop = ParametricSketchLinkEngine.extractWorldLoop3D(single).takeIf { it.size >= 3 }
+                ?: state.meshes[single.objId]?.sketchLoops?.firstOrNull()
             if (baseLoop != null && baseLoop.size >= 3) {
                 val cx = baseLoop.map { it.x }.average().toFloat()
                 val cy = baseLoop.map { it.y }.average().toFloat()
                 val cz = baseLoop.map { it.z }.average().toFloat()
+                val topHeight = max(1.0f, single.extrudeHeight.takeIf { it > 0.2f } ?: 1.8f)
                 val topLoop = baseLoop.map { p ->
-                    Vec3(cx + (p.x - cx) * 0.65f, cy + 1.8f, cz + (p.z - cz) * 0.65f)
+                    Vec3(cx + (p.x - cx) * 0.65f, cy + topHeight, cz + (p.z - cz) * 0.65f)
                 }
                 val loftObj = CadObjectDescriptor(
                     objId = "loft_${System.currentTimeMillis()}",
@@ -2615,11 +2980,12 @@ class CadEditorViewModel(
                     parentId = single.parentId,
                     surfacingData = SurfacingBuilders.packLoftSections(listOf(baseLoop, topLoop)),
                     colorHex = 0xFF38BDF8L,
+                    parametricSpec = ParametricSketchLinkEngine.createLoftLinkSpec(listOf(single)),
                 )
                 commitObjectsChange(
                     newObjects = state.objects + loftObj,
                     newSelectedIds = listOf(loftObj.objId),
-                    toast = "Lofted ${single.name} to tapered crown",
+                    toast = "Linked Loft from ${single.name}",
                 )
                 return
             }
@@ -2631,21 +2997,7 @@ class CadEditorViewModel(
         val state = _uiState.value
         val selected = state.primarySelected
         if (selected != null && selected.kind.isSketchKind && selected.kind != CadKind.SKETCH_TEXT) {
-            val sec: List<Float> = when (selected.kind) {
-                CadKind.SKETCH_RECT -> {
-                    val hw = (selected.width * 0.25f).coerceIn(0.1f, 0.6f)
-                    val hd = (selected.depth * 0.25f).coerceIn(0.1f, 0.6f)
-                    listOf(-hw, -hd, hw, -hd, hw, hd, -hw, hd)
-                }
-                CadKind.SKETCH_CIRCLE -> {
-                    val r = selected.radius.coerceIn(0.12f, 0.55f)
-                    (0 until 14).flatMap { i ->
-                        val a = (i / 14f) * (2f * PI.toFloat())
-                        listOf(cos(a) * r, sin(a) * r)
-                    }
-                }
-                else -> selected.sketchPoints.take(80)
-            }
+            val sec = ParametricSketchLinkEngine.extractSweepSection2D(selected)
             val rail = listOf(
                 -1.4f, 0.3f, 0f,
                 -0.5f, 1.3f, 0.35f,
@@ -2660,15 +3012,231 @@ class CadEditorViewModel(
                 sketchPoints = sec,
                 surfacingData = rail,
                 colorHex = 0xFF34D399L,
+                parametricSpec = ParametricSketchLinkEngine.createSweepLinkSpec(selected),
             )
             commitObjectsChange(
                 newObjects = state.objects + sweepObj,
                 newSelectedIds = listOf(sweepObj.objId),
-                toast = "Swept ${selected.name} along 3D Bishop rail",
+                toast = "Linked Sweep of ${selected.name}",
             )
             return
         }
         spawnPrimitive(CadKind.SWEEP)
+    }
+
+    fun refreshManufacturabilityReport(): ManufacturabilityReport? {
+        val state = _uiState.value
+        val report = ManufacturabilityEngine.analyzeSelectionOrScene(
+            state.objects,
+            state.meshes,
+            state.selectedIds,
+            processMode = state.mfgProcessMode,
+        )
+        _uiState.update { it.copy(manufacturabilityReport = report) }
+        return report
+    }
+
+    fun toggleOverhangHeatmap() {
+        _uiState.update { cur ->
+            val next = !cur.showOverhangHeatmap
+            val report = cur.manufacturabilityReport
+                ?: ManufacturabilityEngine.analyzeSelectionOrScene(
+                    cur.objects,
+                    cur.meshes,
+                    cur.selectedIds,
+                    processMode = cur.mfgProcessMode,
+                )
+            cur.copy(
+                showOverhangHeatmap = next,
+                manufacturabilityReport = report,
+                toastMessage = if (next) {
+                    "${cur.mfgProcessMode.label} overhang heatmap ON (>${cur.mfgProcessMode.overhangThresholdDeg.toInt()}°)"
+                } else {
+                    "Overhang heatmap OFF"
+                },
+            )
+        }
+    }
+
+    fun toggleMfgProcessMode() {
+        val cur = _uiState.value
+        val nextMode = if (cur.mfgProcessMode == MfgProcessMode.FDM) MfgProcessMode.CNC else MfgProcessMode.FDM
+        val report = ManufacturabilityEngine.analyzeSelectionOrScene(
+            cur.objects,
+            cur.meshes,
+            cur.selectedIds,
+            processMode = nextMode,
+        )
+        _uiState.update {
+            it.copy(
+                mfgProcessMode = nextMode,
+                manufacturabilityReport = report,
+                toastMessage = "Manufacturability mode: ${nextMode.label} (wall ≥ ${nextMode.minWallMm}mm, ovh > ${nextMode.overhangThresholdDeg.toInt()}°)",
+            )
+        }
+    }
+
+    fun jumpToTimelineIndex(targetIndex: Int) {
+        val cur = _uiState.value
+        val entries = cur.timelineEntries
+        if (targetIndex !in entries.indices) return
+        val entry = entries[targetIndex]
+        val prevCursor = cur.timelineCursor
+        if (targetIndex == prevCursor) return
+
+        // Keep undoStack / redoStack aligned with the chosen timeline point
+        if (targetIndex < prevCursor) {
+            if (prevCursor in entries.indices) {
+                redoStack.addLast(cur.objects)
+                for (i in (prevCursor - 1) downTo (targetIndex + 1)) {
+                    redoStack.addLast(entries[i].snapshotObjects)
+                    if (undoStack.isNotEmpty()) undoStack.removeLast()
+                }
+                if (undoStack.isNotEmpty()) undoStack.removeLast()
+            }
+        } else {
+            val start = if (prevCursor < 0) 0 else prevCursor + 1
+            for (i in start..targetIndex) {
+                undoStack.addLast(if (i == prevCursor + 1) cur.objects else entries[i - 1].snapshotObjects)
+                if (redoStack.isNotEmpty()) redoStack.removeLast()
+            }
+        }
+
+        val targetObjs = entry.snapshotObjects
+        val validIds = targetObjs.mapTo(HashSet(targetObjs.size)) { it.objId }
+        val nextSelected = entry.snapshotSelectedIds.filter { it in validIds }
+        val meshes = rebuildChangedMeshes(cur.objects, cur.meshes, targetObjs)
+        val diagnostics = CadKernelMath.inspectScene(targetObjs, meshes)
+        val mfgReport = ManufacturabilityEngine.analyzeSelectionOrScene(
+            targetObjs,
+            meshes,
+            nextSelected,
+            processMode = cur.mfgProcessMode,
+        )
+        isDirty = true
+        _uiState.update {
+            it.copy(
+                objects = targetObjs,
+                meshes = meshes,
+                selectedIds = nextSelected,
+                sceneDiagnostics = diagnostics,
+                manufacturabilityReport = mfgReport,
+                timelineCursor = targetIndex,
+                sectionResult = computeSectionIfActive(targetObjs, meshes, it.sectionEnabled, it.sectionAxis, it.sectionOffsetUnits),
+                measurePicks = emptyList(),
+                measureReadout = null,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                syncStatus = CloudSyncStatus.DIRTY,
+                toastMessage = "Jumped to #${entry.stepNumber}: ${entry.label}",
+            )
+        }
+        persistLocalDraftAsync(unsynced = true)
+        scheduleAutoSave()
+    }
+
+    fun applyConstraintInspectorDimension(
+        targetSketchId: String,
+        edgeIndex: Int,
+        value: Float,
+        kind: LiveDimensionKind,
+        lockConstraint: Boolean = true,
+    ) {
+        val state = _uiState.value
+        val target = state.objects.firstOrNull { it.objId == targetSketchId } ?: return
+        if (!target.kind.isSketchKind || target.kind == CadKind.SKETCH_TEXT) return
+        val byId = state.objects.associateBy { it.objId }
+        if (SceneHierarchy.isEffectivelyLocked(target, byId)) {
+            _uiState.update { it.copy(toastMessage = "\"${target.name}\" is locked") }
+            return
+        }
+        val updated = SketchProEngine.applyLiveDimensionEdit(
+            obj = target,
+            edgeIndex = edgeIndex,
+            kind = kind,
+            value = value,
+            lockConstraint = lockConstraint,
+        )
+        val unitLabel = when (kind) {
+            LiveDimensionKind.ANGLE_DEG -> "${value.toInt()}°"
+            LiveDimensionKind.DIAMETER_MM -> "Ø${SketchProEngine.formatMmCompact(value)}"
+            else -> SketchProEngine.formatMmCompact(value)
+        }
+        val next = state.objects.map { if (it.objId == target.objId) updated else it }
+        commitObjectsChange(
+            newObjects = next,
+            newSelectedIds = state.selectedIds,
+            toast = "${target.name}: $unitLabel",
+        )
+    }
+
+    fun selectLinkedSourceSketch(): Boolean {
+        val state = _uiState.value
+        val selected = state.primarySelected ?: return false
+        val srcId = ParametricSketchLinkEngine.sourceSketchIdsOf(selected).firstOrNull() ?: return false
+        val src = state.objects.firstOrNull { it.objId == srcId } ?: return false
+        _uiState.update {
+            it.copy(
+                selectedIds = listOf(src.objId),
+                activeTool = CadTool.SKETCH_DIM,
+                manufacturabilityReport = ManufacturabilityEngine.analyzeSelectionOrScene(
+                    it.objects,
+                    it.meshes,
+                    listOf(src.objId),
+                    processMode = it.mfgProcessMode,
+                ),
+                toastMessage = "Editing linked sketch \"${src.name}\"",
+            )
+        }
+        return true
+    }
+
+    fun selectFirstLinkedSolid(): Boolean {
+        val state = _uiState.value
+        val selected = state.primarySelected ?: return false
+        val solid = ParametricSketchLinkEngine.linkedSolidsForSketch(selected.objId, state.objects).firstOrNull()
+            ?: return false
+        _uiState.update {
+            it.copy(
+                selectedIds = listOf(solid.objId),
+                manufacturabilityReport = ManufacturabilityEngine.analyzeSelectionOrScene(
+                    it.objects,
+                    it.meshes,
+                    listOf(solid.objId),
+                    processMode = it.mfgProcessMode,
+                ),
+                toastMessage = "Selected linked solid \"${solid.name}\"",
+            )
+        }
+        return true
+    }
+
+    fun unlinkSelectedSolid(): Boolean {
+        val state = _uiState.value
+        val selected = state.primarySelected ?: return false
+        if (!ParametricSketchLinkEngine.isLinkedSolid(selected)) return false
+        val unlinked = ParametricSketchLinkEngine.unlinkSolid(selected)
+        commitObjectsChange(
+            newObjects = state.objects.map { if (it.objId == selected.objId) unlinked else it },
+            newSelectedIds = listOf(selected.objId),
+            toast = "Unlinked \"${selected.name}\" (now static solid)",
+        )
+        return true
+    }
+
+    fun rebuildLinkedSolidsNow() {
+        val state = _uiState.value
+        val res = ParametricSketchLinkEngine.propagateSketchLinks(state.objects, state.objects, forceAll = true)
+        if (res.rebuiltSolidIds.isEmpty()) {
+            _uiState.update { it.copy(toastMessage = "No linked sketch-to-solid objects found") }
+            return
+        }
+        commitObjectsChange(
+            newObjects = res.updatedObjects,
+            newSelectedIds = state.selectedIds,
+            recordUndo = false,
+            toast = "Rebuilt ${res.rebuiltSolidIds.size} linked solid${if (res.rebuiltSolidIds.size == 1) "" else "s"}",
+        )
     }
 
     fun applySketchBoolean2D(op: BooleanOperation) {
@@ -3068,6 +3636,470 @@ class CadEditorViewModel(
             newSelectedIds = state.selectedIds,
             toast = "Cleared sketch constraints",
         )
+    }
+
+    fun selectSketchEdge(edgeIndex: Int) {
+        _uiState.update { it.copy(selectedSketchEdgeIndex = edgeIndex.coerceAtLeast(0)) }
+    }
+
+    fun applyLiveSketchDimension(
+        edgeIndex: Int,
+        value: Float,
+        kind: LiveDimensionKind,
+        lockConstraint: Boolean = true,
+    ) {
+        val state = _uiState.value
+        val target = state.primarySelected ?: return
+        if (!target.kind.isSketchKind || target.kind == CadKind.SKETCH_TEXT) return
+        val byId = state.objects.associateBy { it.objId }
+        if (SceneHierarchy.isEffectivelyLocked(target, byId)) {
+            _uiState.update { it.copy(toastMessage = "\"${target.name}\" is locked") }
+            return
+        }
+
+        val updated = SketchProEngine.applyLiveDimensionEdit(
+            obj = target,
+            edgeIndex = edgeIndex,
+            kind = kind,
+            value = value,
+            lockConstraint = lockConstraint,
+        )
+        val unitLabel = when (kind) {
+            LiveDimensionKind.ANGLE_DEG -> "${value.toInt()}°"
+            LiveDimensionKind.DIAMETER_MM -> "Ø${SketchProEngine.formatMmCompact(value)}"
+            else -> SketchProEngine.formatMmCompact(value)
+        }
+        val next = state.objects.map { if (it.objId == target.objId) updated else it }
+        commitObjectsChange(
+            newObjects = next,
+            newSelectedIds = state.selectedIds,
+            toast = if (lockConstraint && kind != LiveDimensionKind.ANGLE_DEG) "Dimension locked: $unitLabel" else "Updated dimension: $unitLabel",
+        )
+        _uiState.update { it.copy(selectedSketchEdgeIndex = edgeIndex.coerceAtLeast(0)) }
+    }
+
+    fun offsetSelectedSketch(offsetMm: Float, keepOriginal: Boolean = true) {
+        val state = _uiState.value
+        val target = state.primarySelected ?: return
+        if (!target.kind.isSketchKind || target.kind == CadKind.SKETCH_TEXT) {
+            _uiState.update { it.copy(toastMessage = "Select a 2D sketch to apply offset") }
+            return
+        }
+        val byId = state.objects.associateBy { it.objId }
+        if (SceneHierarchy.isEffectivelyLocked(target, byId)) {
+            _uiState.update { it.copy(toastMessage = "\"${target.name}\" is locked") }
+            return
+        }
+        val newId = if (keepOriginal) "off_${System.currentTimeMillis()}" else target.objId
+        val offsetObj = SketchProEngine.createOffsetSketch(target, offsetMm, newId)
+        if (offsetObj == null) {
+            _uiState.update { it.copy(toastMessage = "Offset collapses profile below minimum printable size (0.6mm)") }
+            return
+        }
+        val nextObjects = if (keepOriginal) {
+            state.objects + offsetObj
+        } else {
+            state.objects.map { if (it.objId == target.objId) offsetObj else it }
+        }
+        val sign = if (offsetMm >= 0f) "+" else ""
+        commitObjectsChange(
+            newObjects = nextObjects,
+            newSelectedIds = listOf(offsetObj.objId),
+            toast = "2D Offset ${sign}${offsetMm}mm${if (keepOriginal) " (new loop)" else ""}",
+        )
+    }
+
+    fun filletSelectedSketchCorners(radiusMm: Float) {
+        val state = _uiState.value
+        val target = state.primarySelected ?: return
+        if (!target.kind.isSketchKind || target.kind == CadKind.SKETCH_TEXT || target.kind == CadKind.SKETCH_CIRCLE) {
+            _uiState.update { it.copy(toastMessage = "Select a rectangular or polygonal 2D sketch") }
+            return
+        }
+        val byId = state.objects.associateBy { it.objId }
+        if (SceneHierarchy.isEffectivelyLocked(target, byId)) {
+            _uiState.update { it.copy(toastMessage = "\"${target.name}\" is locked") }
+            return
+        }
+        val pts = SketchProEngine.extractLocalPoints2D(target)
+        val filleted = SketchProEngine.filletPolygon2D(pts, CadUnits.fromMm(radiusMm))
+        if (filleted == null) {
+            _uiState.update { it.copy(toastMessage = "Corner radius too large for selected sketch") }
+            return
+        }
+        val updated = target.copy(
+            kind = CadKind.SKETCH_POLYLINE,
+            sketchPoints = filleted.flatMap { listOf(it.u, it.v) },
+            sketchConstraints = emptyList(),
+        )
+        commitObjectsChange(
+            newObjects = state.objects.map { if (it.objId == target.objId) updated else it },
+            newSelectedIds = listOf(updated.objId),
+            toast = "2D Corner Fillet R${SketchProEngine.formatMmCompact(radiusMm)}",
+        )
+    }
+
+    fun trimSelectedSketches() {
+        applySketchBoolean2D(BooleanOperation.DIFFERENCE)
+    }
+
+    fun cleanupSelectedSketch() {
+        val state = _uiState.value
+        val target = state.primarySelected ?: return
+        if (!target.kind.isSketchKind) return
+        val cleaned = SketchProEngine.cleanupClosedContour(target)
+        commitObjectsChange(
+            newObjects = state.objects.map { if (it.objId == target.objId) cleaned else it },
+            newSelectedIds = state.selectedIds,
+            toast = "Profile cleaned & closed (manifold ready)",
+        )
+    }
+
+    fun autoConstrainSelectedSketch() {
+        val state = _uiState.value
+        val target = state.primarySelected ?: return
+        if (!target.kind.isSketchKind || target.kind == CadKind.SKETCH_TEXT) {
+            _uiState.update { it.copy(toastMessage = "Select a 2D sketch to auto-constrain") }
+            return
+        }
+        val (constrained, addedCount) = SketchProEngine.autoConstrainHV(target)
+        if (addedCount == 0) {
+            _uiState.update { it.copy(toastMessage = "All H/V edges are already constrained") }
+            return
+        }
+        commitObjectsChange(
+            newObjects = state.objects.map { if (it.objId == target.objId) constrained else it },
+            newSelectedIds = state.selectedIds,
+            toast = "Locked $addedCount H/V constraint${if (addedCount == 1) "" else "s"}",
+        )
+    }
+
+    fun spawnIsoFastenerHole(preset: IsoHolePreset) {
+        val state = _uiState.value
+        val frame = state.activeSketchFrame
+        val anchor = state.primarySelected?.let { Vec3(it.posX, it.posY, it.posZ) } ?: frame.origin
+        val rUnits = CadUnits.fromMm(preset.clearanceDiameterMm * 0.5f)
+        val objId = "hole_${preset.code.lowercase()}_${System.currentTimeMillis()}"
+        val holeSketch = CadObjectDescriptor(
+            objId = objId,
+            name = "${preset.code} Hole (Ø${preset.clearanceDiameterMm}mm)",
+            kind = CadKind.SKETCH_CIRCLE,
+            sketchPlane = state.sketchPlane,
+            customPlaneFrame = state.customSketchPlaneFrame?.copy(originX = 0f, originY = 0f, originZ = 0f),
+            posX = anchor.x,
+            posY = anchor.y,
+            posZ = anchor.z,
+            radius = rUnits,
+            extrudeHeight = 0.6f,
+            colorHex = 0xFF22D3EEL,
+            sketchConstraints = listOf(
+                SketchConstraint(
+                    id = "sc_iso_${System.currentTimeMillis()}",
+                    kind = SketchConstraintKind.FIXED_RADIUS,
+                    edgeA = 0,
+                    targetMm = preset.clearanceDiameterMm * 0.5f,
+                ),
+            ),
+        )
+        commitObjectsChange(
+            newObjects = state.objects + holeSketch,
+            newSelectedIds = listOf(holeSketch.objId),
+            toast = "Added ${preset.code} clearance hole (Ø${preset.clearanceDiameterMm}mm)",
+        )
+    }
+
+    fun setSketchFilletRadiusMm(radiusMm: Float) {
+        val clamped = radiusMm.coerceIn(0.3f, 50f)
+        _uiState.update {
+            it.copy(
+                sketchFilletRadiusMm = clamped,
+                toastMessage = "2D Fillet radius: R${SketchProEngine.formatMmCompact(clamped)}",
+            )
+        }
+    }
+
+    fun trimSketchAtPlanePoint(worldHit: Vec3): Boolean {
+        val state = _uiState.value
+        val frame = state.activeSketchFrame
+        val tapUv = frame.toPlane2D(worldHit)
+        val sketches = state.objects.filter { it.visible && it.kind.isSketchKind && it.kind != CadKind.SKETCH_TEXT }
+        val tol = (state.camera.distance * 0.085f).coerceIn(0.35f, 1.4f)
+        val hit = SketchGridTools.findNearestSketchEdge(tapUv, sketches, frame, maxDistUnits = tol)
+        if (hit == null) {
+            _uiState.update { it.copy(toastMessage = "Tap closer to a 2D sketch edge to trim") }
+            return false
+        }
+        val target = sketches.firstOrNull { it.objId == hit.objId } ?: return false
+        val byId = state.objects.associateBy { it.objId }
+        if (SceneHierarchy.isEffectivelyLocked(target, byId)) {
+            _uiState.update { it.copy(toastMessage = "\"${target.name}\" is locked") }
+            return false
+        }
+        val result = SketchGridTools.trimSegmentAtTap(target, hit.edgeIndex, hit.tAlong, sketches, frame)
+        if (result == null) {
+            _uiState.update { it.copy(toastMessage = "Select a rectangular or polygonal sketch edge to trim") }
+            return false
+        }
+        if (result.cutPoint2D == null) {
+            _uiState.update { it.copy(toastMessage = result.message) }
+            return false
+        }
+        commitObjectsChange(
+            newObjects = state.objects.map { if (it.objId == target.objId) result.updatedObj else it },
+            newSelectedIds = listOf(result.updatedObj.objId),
+            toast = result.message,
+        )
+        return true
+    }
+
+    fun extendSketchAtPlanePoint(worldHit: Vec3): Boolean {
+        val state = _uiState.value
+        val frame = state.activeSketchFrame
+        val tapUv = frame.toPlane2D(worldHit)
+        val sketches = state.objects.filter { it.visible && it.kind.isSketchKind && it.kind != CadKind.SKETCH_TEXT }
+        val tol = (state.camera.distance * 0.085f).coerceIn(0.35f, 1.4f)
+        val hit = SketchGridTools.findNearestSketchEdge(tapUv, sketches, frame, maxDistUnits = tol)
+        if (hit == null) {
+            _uiState.update { it.copy(toastMessage = "Tap closer to a 2D sketch edge end to extend") }
+            return false
+        }
+        val target = sketches.firstOrNull { it.objId == hit.objId } ?: return false
+        val byId = state.objects.associateBy { it.objId }
+        if (SceneHierarchy.isEffectivelyLocked(target, byId)) {
+            _uiState.update { it.copy(toastMessage = "\"${target.name}\" is locked") }
+            return false
+        }
+        val step = (state.moveSnapMm / 10f).coerceAtLeast(0.1f)
+        val result = SketchGridTools.extendSegmentAtTap(target, hit.edgeIndex, hit.tAlong, sketches, frame, gridStepUnits = step)
+        if (result == null) {
+            _uiState.update { it.copy(toastMessage = "Tap a polygonal or rectangular sketch edge to extend") }
+            return false
+        }
+        commitObjectsChange(
+            newObjects = state.objects.map { if (it.objId == target.objId) result.updatedObj else it },
+            newSelectedIds = listOf(result.updatedObj.objId),
+            toast = result.message,
+        )
+        return true
+    }
+
+    fun filletSketchCornerAtPlanePoint(worldHit: Vec3): Boolean {
+        val state = _uiState.value
+        val frame = state.activeSketchFrame
+        val tapUv = frame.toPlane2D(worldHit)
+        val sketches = state.objects.filter { it.visible && it.kind.isSketchKind && it.kind != CadKind.SKETCH_TEXT }
+        val tol = (state.camera.distance * 0.10f).coerceIn(0.42f, 1.6f)
+        val hit = SketchGridTools.findNearestSketchCorner(tapUv, sketches, frame, maxDistUnits = tol)
+        if (hit == null) {
+            _uiState.update { it.copy(toastMessage = "Tap a sketch corner vertex to fillet") }
+            return false
+        }
+        val target = sketches.firstOrNull { it.objId == hit.objId } ?: return false
+        val byId = state.objects.associateBy { it.objId }
+        if (SceneHierarchy.isEffectivelyLocked(target, byId)) {
+            _uiState.update { it.copy(toastMessage = "\"${target.name}\" is locked") }
+            return false
+        }
+        val result = SketchGridTools.filletSingleCorner(target, hit.cornerIndex, state.sketchFilletRadiusMm, frame)
+        if (result == null) {
+            _uiState.update { it.copy(toastMessage = "Corner angle or edge too short for fillet") }
+            return false
+        }
+        commitObjectsChange(
+            newObjects = state.objects.map { if (it.objId == target.objId) result.updatedObj else it },
+            newSelectedIds = listOf(result.updatedObj.objId),
+            toast = result.message,
+        )
+        return true
+    }
+
+    fun pickSketchDimensionAtPlanePoint(worldHit: Vec3): LiveDimensionPill? {
+        val state = _uiState.value
+        val frame = state.activeSketchFrame
+        val tapUv = frame.toPlane2D(worldHit)
+        val sketches = state.objects.filter { it.visible && it.kind.isSketchKind && it.kind != CadKind.SKETCH_TEXT }
+        val tol = (state.camera.distance * 0.095f).coerceIn(0.4f, 1.5f)
+        val cornerHit = SketchGridTools.findNearestSketchCorner(tapUv, sketches, frame, maxDistUnits = tol * 0.65f)
+        val edgeHit = SketchGridTools.findNearestSketchEdge(tapUv, sketches, frame, maxDistUnits = tol)
+
+        if (cornerHit != null && (edgeHit == null || cornerHit.distUnits < edgeHit.distUnits * 0.85f)) {
+            val target = sketches.firstOrNull { it.objId == cornerHit.objId } ?: return null
+            val deg = SketchProEngine.interiorAngleDeg(cornerHit.prev, cornerHit.corner, cornerHit.next) ?: return null
+            _uiState.update {
+                it.copy(
+                    selectedIds = listOf(target.objId),
+                    selectedSketchEdgeIndex = cornerHit.cornerIndex,
+                )
+            }
+            return LiveDimensionPill(
+                id = "${target.objId}_ang_${cornerHit.cornerIndex}",
+                objectId = target.objId,
+                edgeIndex = cornerHit.cornerIndex,
+                kind = com.example.cad.LiveDimensionKind.ANGLE_DEG,
+                anchor3D = frame.toWorld3D(cornerHit.corner),
+                value = deg,
+                label = "${deg.toInt()}°",
+                isConstrained = false,
+            )
+        }
+
+        if (edgeHit != null) {
+            val target = sketches.firstOrNull { it.objId == edgeHit.objId } ?: return null
+            _uiState.update {
+                it.copy(
+                    selectedIds = listOf(target.objId),
+                    selectedSketchEdgeIndex = edgeHit.edgeIndex,
+                )
+            }
+            val pills = SketchProEngine.buildLiveDimensionPills(target, state.meshes[target.objId], maxPills = 12)
+            return pills.firstOrNull { it.edgeIndex == edgeHit.edgeIndex && it.kind != com.example.cad.LiveDimensionKind.ANGLE_DEG }
+                ?: pills.firstOrNull()
+        }
+
+        _uiState.update { it.copy(toastMessage = "Tap any 2D sketch edge or corner to dimension") }
+        return null
+    }
+
+    fun setActiveConstraintKind(kind: SketchConstraintKind) {
+        if (!SketchGeometricConstraints.isSupported(kind)) return
+        _uiState.update { state ->
+            state.copy(
+                activeTool = CadTool.SKETCH_CONSTRAINT,
+                activeConstraintKind = kind,
+                pendingConstraintPick = null,
+                toastMessage = "${kind.shortBadge} ${kind.label}: tap first sketch ${if (kind == SketchConstraintKind.CONCENTRIC) "center" else "edge / circle"}",
+            )
+        }
+    }
+
+    fun clearPendingConstraintPick() {
+        _uiState.update {
+            it.copy(
+                pendingConstraintPick = null,
+                toastMessage = "Constraint selection cleared",
+            )
+        }
+    }
+
+    fun pickConstraintAtPlanePoint(worldHit: Vec3): Boolean {
+        val state = _uiState.value
+        val frame = state.activeSketchFrame
+        val tapUv = frame.toPlane2D(worldHit)
+        val kind = state.activeConstraintKind
+        val sketches = state.objects.filter { it.visible && it.kind.isSketchKind && it.kind != CadKind.SKETCH_TEXT }
+        val edgeTol = (state.camera.distance * 0.095f).coerceIn(0.42f, 1.5f)
+        val centerTol = (state.camera.distance * 0.14f).coerceIn(0.65f, 2.4f)
+
+        val picked: ConstraintPickRef? = when (kind) {
+            SketchConstraintKind.CONCENTRIC -> {
+                SketchGridTools.findNearestSketchCenter(tapUv, sketches, frame, maxDistUnits = centerTol)?.let {
+                    ConstraintPickRef(objId = it.objId, edgeIndex = 0, isCenterOrCircle = true)
+                }
+            }
+            SketchConstraintKind.EQUAL_LENGTH -> {
+                val circleSketches = sketches.filter { it.kind == CadKind.SKETCH_CIRCLE }
+                val circleHit = SketchGridTools.findNearestSketchCenter(tapUv, circleSketches, frame, maxDistUnits = edgeTol * 1.15f)
+                val edgeSketches = sketches.filter { it.kind != CadKind.SKETCH_CIRCLE }
+                val edgeHit = SketchGridTools.findNearestSketchEdge(tapUv, edgeSketches, frame, maxDistUnits = edgeTol)
+                when {
+                    circleHit != null && (edgeHit == null || circleHit.distUnits <= edgeHit.distUnits) ->
+                        ConstraintPickRef(objId = circleHit.objId, edgeIndex = 0, isCenterOrCircle = true)
+                    edgeHit != null ->
+                        ConstraintPickRef(objId = edgeHit.objId, edgeIndex = edgeHit.edgeIndex, isCenterOrCircle = false)
+                    else -> null
+                }
+            }
+            else -> {
+                val polySketches = sketches.filter { it.kind != CadKind.SKETCH_CIRCLE }
+                SketchGridTools.findNearestSketchEdge(tapUv, polySketches, frame, maxDistUnits = edgeTol)?.let {
+                    ConstraintPickRef(objId = it.objId, edgeIndex = it.edgeIndex, isCenterOrCircle = false)
+                }
+            }
+        }
+
+        if (picked == null) {
+            val hint = when (kind) {
+                SketchConstraintKind.CONCENTRIC -> "Tap near a sketch center or circle ring"
+                SketchConstraintKind.EQUAL_LENGTH -> "Tap a sketch edge or circle"
+                else -> "Tap a polygonal or rectangular sketch edge"
+            }
+            _uiState.update { it.copy(toastMessage = hint) }
+            return false
+        }
+
+        val first = state.pendingConstraintPick
+        if (first == null) {
+            val refObj = sketches.firstOrNull { it.objId == picked.objId }
+            val stepLabel = if (picked.isCenterOrCircle) {
+                "\"${refObj?.name ?: "Profile"}\""
+            } else {
+                "\"${refObj?.name ?: "Sketch"}\" E${picked.edgeIndex + 1}"
+            }
+            _uiState.update {
+                it.copy(
+                    pendingConstraintPick = picked,
+                    selectedIds = listOf(picked.objId),
+                    selectedSketchEdgeIndex = picked.edgeIndex,
+                    toastMessage = "${kind.shortBadge} Ref: $stepLabel — now tap target",
+                )
+            }
+            return true
+        }
+
+        // Clicking the exact same entity cancels/resets selection cleanly
+        if (first.objId == picked.objId && first.edgeIndex == picked.edgeIndex && first.isCenterOrCircle == picked.isCenterOrCircle) {
+            _uiState.update {
+                it.copy(
+                    pendingConstraintPick = null,
+                    toastMessage = "Reference unselected",
+                )
+            }
+            return false
+        }
+
+        return applyConstraintBetweenPicks(kind, first, picked)
+    }
+
+    fun applyConstraintBetweenPicks(
+        kind: SketchConstraintKind,
+        first: ConstraintPickRef,
+        second: ConstraintPickRef,
+    ): Boolean {
+        val state = _uiState.value
+        val byId = state.objects.associateBy { it.objId }
+        val target = byId[second.objId] ?: return false
+        if (SceneHierarchy.isEffectivelyLocked(target, byId)) {
+            _uiState.update {
+                it.copy(
+                    pendingConstraintPick = null,
+                    toastMessage = "\"${target.name}\" is locked",
+                )
+            }
+            return false
+        }
+        val result = SketchGeometricConstraints.applyGeometricConstraint(
+            kind = kind,
+            first = first,
+            second = second,
+            allObjects = state.objects,
+            frame = state.activeSketchFrame,
+        )
+        if (result == null) {
+            _uiState.update {
+                it.copy(
+                    pendingConstraintPick = null,
+                    toastMessage = "Incompatible entities for ${kind.label}",
+                )
+            }
+            return false
+        }
+        _uiState.update { it.copy(pendingConstraintPick = null) }
+        commitObjectsChange(
+            newObjects = result.updatedObjects,
+            newSelectedIds = listOf(second.objId),
+            toast = result.message,
+        )
+        return true
     }
 
     fun applyMirrorModifier(axis: String = "YZ", planeOffsetMm: Float = 0f, keepOriginal: Boolean = true) {
@@ -3509,6 +4541,101 @@ class CadEditorViewModel(
         )
     }
 
+    fun updateFeatureStep(objId: String, featureId: String, updatedStep: ParametricFeatureSpec) {
+        val state = _uiState.value
+        val target = state.objects.firstOrNull { it.objId == objId } ?: return
+        val topSpec = target.parametricSpec ?: return
+        val nextSpec = ParametricFeatureEvaluator.updateFeatureInChain(topSpec, featureId) { updatedStep }
+        recomputeParametricFeature(objId, nextSpec)
+    }
+
+    fun toggleFeatureStepSuppressed(objId: String, featureId: String) {
+        val state = _uiState.value
+        val target = state.objects.firstOrNull { it.objId == objId } ?: return
+        val topSpec = target.parametricSpec ?: return
+        val nextSpec = ParametricFeatureEvaluator.updateFeatureInChain(topSpec, featureId) { step ->
+            step.copy(suppressed = !step.suppressed)
+        }
+        recomputeParametricFeature(objId, nextSpec)
+    }
+
+    fun removeFeatureStep(objId: String, featureId: String) {
+        val state = _uiState.value
+        val target = state.objects.firstOrNull { it.objId == objId } ?: return
+        if (state.isBooleanRunning) return
+        val updated = ParametricFeatureEvaluator.removeFeatureFromChain(target, featureId)
+        if (updated == null) {
+            showMessage("Unable to remove this feature step")
+            return
+        }
+        val nextSpec = updated.parametricSpec
+        if (nextSpec == null) {
+            commitObjectsChange(
+                newObjects = state.objects.map { if (it.objId == objId) updated else it },
+                newSelectedIds = listOf(objId),
+                toast = "Removed step — reverted to base geometry",
+            )
+            return
+        }
+        _uiState.update { it.copy(isBooleanRunning = true) }
+        viewModelScope.launch {
+            val outcome = withContext(Dispatchers.Default) {
+                ParametricFeatureEvaluator.recomputeWithOutcome(updated, nextSpec, geometryKernel)
+            }
+            _uiState.update { it.copy(isBooleanRunning = false) }
+            if (outcome is KernelOpOutcome.Failure) {
+                showMessage(outcome.reason)
+                return@launch
+            }
+            val rebuilt = (outcome as KernelOpOutcome.Success).value
+            commitObjectsChange(
+                newObjects = state.objects.map { if (it.objId == objId) rebuilt else it },
+                newSelectedIds = listOf(objId),
+                toast = "Removed feature step & rebuilt",
+            )
+        }
+    }
+
+    fun moveFeatureStep(objId: String, featureId: String, moveUp: Boolean) {
+        val state = _uiState.value
+        val target = state.objects.firstOrNull { it.objId == objId } ?: return
+        val topSpec = target.parametricSpec ?: return
+        val reordered = ParametricFeatureEvaluator.moveFeatureInChain(topSpec, featureId, moveUp)
+        if (reordered == null) {
+            showMessage("Only adjacent single-operand modifiers can be reordered")
+            return
+        }
+        recomputeParametricFeature(objId, reordered)
+    }
+
+    fun importMeshFromBytes(fileName: String, bytes: ByteArray) {
+        val state = _uiState.value
+        if (state.isBooleanRunning) return
+        _uiState.update { it.copy(isBooleanRunning = true) }
+        viewModelScope.launch {
+            val objId = "imp_${System.currentTimeMillis()}"
+            val outcome = withContext(Dispatchers.Default) {
+                MeshImporter.importFromBytes(
+                    fileName = fileName,
+                    bytes = bytes,
+                    objId = objId,
+                )
+            }
+            _uiState.update { it.copy(isBooleanRunning = false) }
+            if (outcome is KernelOpOutcome.Failure) {
+                showMessage(outcome.reason)
+                return@launch
+            }
+            val result = (outcome as KernelOpOutcome.Success).value
+            val status = if (result.isWatertight) "solid" else "open"
+            commitObjectsChange(
+                newObjects = _uiState.value.objects + result.descriptor,
+                newSelectedIds = listOf(result.descriptor.objId),
+                toast = "Imported ${result.formatLabel}: ${result.triangleCount}△ ($status)",
+            )
+        }
+    }
+
     fun generateExportBytes(format: ExportFormat): ByteArray {
         val state = _uiState.value
         return when (format) {
@@ -3519,6 +4646,7 @@ class CadEditorViewModel(
                 .toByteArray(Charsets.UTF_8)
             ExportFormat.THREE_MF -> InterchangeExporters.generate3mf(state.projectName, state.objects, state.meshes)
             ExportFormat.GLB -> InterchangeExporters.generateGlb(state.projectName, state.objects, state.meshes)
+            ExportFormat.STEP -> StepExporter.generateStepBytes(state.projectName, state.objects)
         }
     }
 
@@ -3532,7 +4660,88 @@ class CadEditorViewModel(
                 "Binary 3MF Archive (${state.projectName}) — use Save File or Share File"
             ExportFormat.GLB ->
                 "Binary glTF 2.0 (.glb) (${state.projectName}) — use Save File or Share File"
+            ExportFormat.STEP ->
+                StepExporter.generateStep(state.projectName, state.objects)
         }
+    }
+
+    fun toggleIsolateSelection() {
+        val state = _uiState.value
+        val saved = preIsolateVisibility
+        if (saved != null) {
+            preIsolateVisibility = null
+            val restored = state.objects.map { obj ->
+                val wasVisible = saved[obj.objId]
+                if (wasVisible != null) obj.copy(visible = wasVisible) else obj
+            }
+            _uiState.update { it.copy(isIsolated = false) }
+            commitObjectsChange(
+                newObjects = restored,
+                newSelectedIds = state.selectedIds,
+                recordUndo = false,
+                toast = "Exited Isolate",
+            )
+            return
+        }
+        val selectedSet = state.selectedIds.toSet()
+        if (selectedSet.isEmpty()) {
+            showMessage("Select an object to isolate")
+            return
+        }
+        // Keep parent groups visible so isolated children remain effectively visible
+        val byId = state.objects.associateBy { it.objId }
+        val keepVisible = HashSet<String>(selectedSet)
+        for (id in selectedSet) {
+            var parentId = byId[id]?.parentId
+            while (parentId != null) {
+                keepVisible.add(parentId)
+                parentId = byId[parentId]?.parentId
+            }
+        }
+        preIsolateVisibility = state.objects.associate { it.objId to it.visible }
+        val isolated = state.objects.map { obj ->
+            obj.copy(visible = obj.objId in keepVisible)
+        }
+        _uiState.update { it.copy(isIsolated = true) }
+        commitObjectsChange(
+            newObjects = isolated,
+            newSelectedIds = state.selectedIds,
+            recordUndo = false,
+            toast = "Isolated ${selectedSet.size} item${if (selectedSet.size == 1) "" else "s"}",
+        )
+    }
+
+    fun dropSelectedToFloor(centerXZ: Boolean = false) {
+        val state = _uiState.value
+        val selected = state.primarySelected ?: run {
+            showMessage("Select a solid to align")
+            return
+        }
+        val mesh = state.meshes[selected.objId] ?: run {
+            showMessage("Selected item has no mesh bounds")
+            return
+        }
+        val dy = -mesh.boundsMin.y
+        val dx = if (centerXZ) -mesh.center.x else 0f
+        val dz = if (centerXZ) -mesh.center.z else 0f
+        if (abs(dy) < 1e-4f && abs(dx) < 1e-4f && abs(dz) < 1e-4f) {
+            showMessage(if (centerXZ) "Already centered on floor" else "Already on floor (Y = 0)")
+            return
+        }
+        val updated = state.objects.map { obj ->
+            if (obj.objId == selected.objId) {
+                obj.copy(
+                    posX = obj.posX + dx,
+                    posY = obj.posY + dy,
+                    posZ = obj.posZ + dz,
+                )
+            } else obj
+        }
+        commitObjectsChange(
+            newObjects = updated,
+            newSelectedIds = state.selectedIds,
+            toast = if (centerXZ) "Centered ${selected.name} on floor" else "Dropped ${selected.name} to Y = 0",
+        )
     }
 
     fun showMessage(message: String) {

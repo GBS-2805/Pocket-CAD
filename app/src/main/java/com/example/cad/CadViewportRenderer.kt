@@ -22,6 +22,7 @@ import com.example.data.CadKind
 import com.example.data.CadObjectDescriptor
 import com.example.data.MatcapPreset
 import com.example.data.ShadingMode
+import com.example.data.SketchConstraintKind
 import com.example.data.SketchPlane
 import com.example.data.SketchPlaneFrame
 import com.example.ui.theme.AxisBlue
@@ -32,7 +33,10 @@ import com.example.ui.theme.HardwareCard
 import com.example.ui.theme.HardwareField
 import com.example.ui.theme.HardwareHairline
 import com.example.ui.theme.InkPrimary
+import com.example.ui.theme.ObsidianCanvas
+import com.example.ui.theme.ObsidianInkPrimary
 import com.example.ui.theme.PrecisionAmber
+import com.example.ui.theme.SelectionYellow
 import com.example.ui.theme.SignalCoral
 import com.example.ui.theme.SignalLime
 import com.example.ui.theme.StudioCarbon
@@ -77,35 +81,47 @@ object CadViewportRenderer {
         measurePicks: List<MeasurePick> = emptyList(),
         measureReadout: MeasureReadout? = null,
         gridSnap: Boolean = true,
+        showInfiniteGrid: Boolean = true,
+        orthoViewLocked: Boolean = false,
         moveSnapMm: Float = 2.5f,
         rotateSnapDeg: Float = 15f,
         snapIndicator: SnapIndicator? = null,
         sectionEnabled: Boolean = false,
         sectionResult: SectionCutResult? = null,
         overlayOnly: Boolean = false,
+        isDarkStudio: Boolean = false,
         textMeasurer: TextMeasurer? = null,
+        isDraggingEdgeBevel: Boolean = false,
+        bevelSnapStepMm: Float = 0.5f,
+        showStaticSketchDimBadges: Boolean = true,
+        activeConstraintKind: SketchConstraintKind = SketchConstraintKind.PARALLEL,
+        pendingConstraintPick: ConstraintPickRef? = null,
+        showOverhangHeatmap: Boolean = false,
+        mfgProcessMode: MfgProcessMode = MfgProcessMode.FDM,
     ) {
         val w = size.width
         val h = size.height
         if (w <= 1f || h <= 1f) return
 
-        // 1. Warm mineral drafting backdrop (skipped when layered over OpenGL ES 3.0 viewport)
+        // 1. Studio backdrop (skipped when layered over OpenGL ES 3.0 viewport)
         if (!overlayOnly) {
+            val bgCenter = if (isDarkStudio) Color(0xFF192028) else Color(0xFFE2E6E4)
+            val bgEdge = if (isDarkStudio) ObsidianCanvas else HardwareField
             drawRect(
                 brush = Brush.radialGradient(
-                    colors = listOf(Color(0xFFDFDDD6), HardwareField),
+                    colors = listOf(bgCenter, bgEdge),
                     center = Offset(w * 0.5f, h * 0.44f),
                     radius = max(w, h) * 0.82f,
                 )
             )
         }
 
-        // 1b. Subtle Viewfinder optical '+' reticle grid + centered acid-lime crosshair
+        // 1b. Airy Tokyo optical '+' reticle matrix + crisp luminous yellow center crosshair
         if (overlayOnly) {
-            drawViewfinderReticleGrid(w = w, h = h)
+            drawViewfinderReticleGrid(w = w, h = h, isDarkStudio = isDarkStudio)
         }
 
-        // 2. Infinite floor grid & 2D sketch plane (or face-snapped) drafting grid
+        // 2. Toggleable infinite floor grid, origin axes & 2D sketch plane infinite drafting grid
         drawGridAndAxes(
             camera = camera,
             w = w,
@@ -113,7 +129,11 @@ object CadViewportRenderer {
             activeTool = activeTool,
             sketchPlane = sketchPlane,
             customFrame = customSketchPlaneFrame,
+            gridSnap = gridSnap,
+            showInfiniteGrid = showInfiniteGrid,
+            orthoViewLocked = orthoViewLocked,
             moveSnapMm = moveSnapMm,
+            isDarkStudio = isDarkStudio,
             textMeasurer = textMeasurer,
         )
 
@@ -227,7 +247,97 @@ object CadViewportRenderer {
                         )
                     }
                 }
-                if (isSelected && textMeasurer != null) {
+                if (activeTool.isSketchEditTool && obj.visible && obj.kind != CadKind.SKETCH_TEXT) {
+                    val d = density.coerceAtLeast(1f)
+                    val activeFrame = customSketchPlaneFrame ?: SketchPlaneFrame.fromSketchPlane(sketchPlane)
+                    val loop2D = SketchGridTools.getSketchLoopInFrame(obj, activeFrame)
+                    if (loop2D.size >= 3) {
+                        when (activeTool) {
+                            CadTool.SKETCH_FILLET -> if (obj.kind != CadKind.SKETCH_CIRCLE) {
+                                for (pt2 in loop2D) {
+                                    val sp = camera.project(activeFrame.toWorld3D(pt2), w, h)
+                                    if (!sp.visible) continue
+                                    val c = Offset(sp.x, sp.y)
+                                    drawCircle(SignalLime.copy(alpha = 0.24f), radius = 11f * d, center = c)
+                                    drawCircle(SignalLime, radius = 4.6f * d, center = c)
+                                }
+                            }
+                            CadTool.SKETCH_TRIM -> if (obj.kind != CadKind.SKETCH_CIRCLE) {
+                                for (i in loop2D.indices) {
+                                    val mid = (loop2D[i] + loop2D[(i + 1) % loop2D.size]) * 0.5f
+                                    val sp = camera.project(activeFrame.toWorld3D(mid), w, h)
+                                    if (!sp.visible) continue
+                                    val c = Offset(sp.x, sp.y)
+                                    drawCircle(SignalCoral.copy(alpha = 0.24f), radius = 9.5f * d, center = c)
+                                    drawCircle(SignalCoral, radius = 3.8f * d, center = c)
+                                }
+                            }
+                            CadTool.SKETCH_EXTEND -> if (obj.kind != CadKind.SKETCH_CIRCLE) {
+                                for (i in loop2D.indices) {
+                                    val a = loop2D[i]
+                                    val b = loop2D[(i + 1) % loop2D.size]
+                                    val q1 = a + (b - a) * 0.2f
+                                    val q2 = a + (b - a) * 0.8f
+                                    for (q in listOf(q1, q2)) {
+                                        val sp = camera.project(activeFrame.toWorld3D(q), w, h)
+                                        if (!sp.visible) continue
+                                        val c = Offset(sp.x, sp.y)
+                                        drawCircle(SignalLime.copy(alpha = 0.22f), radius = 8f * d, center = c)
+                                        drawCircle(SignalLime, radius = 3.2f * d, center = c)
+                                    }
+                                }
+                            }
+                            CadTool.SKETCH_DIM -> {
+                                for (i in loop2D.indices) {
+                                    val mid = (loop2D[i] + loop2D[(i + 1) % loop2D.size]) * 0.5f
+                                    val sp = camera.project(activeFrame.toWorld3D(mid), w, h)
+                                    if (!sp.visible) continue
+                                    val c = Offset(sp.x, sp.y)
+                                    drawCircle(ElectricCyan.copy(alpha = 0.24f), radius = 8.5f * d, center = c)
+                                    drawCircle(ElectricCyan, radius = 3.4f * d, center = c)
+                                }
+                            }
+                            CadTool.SKETCH_CONSTRAINT -> {
+                                val showCenters = activeConstraintKind == SketchConstraintKind.CONCENTRIC ||
+                                    (activeConstraintKind == SketchConstraintKind.EQUAL_LENGTH && obj.kind == CadKind.SKETCH_CIRCLE)
+                                val showEdges = activeConstraintKind != SketchConstraintKind.CONCENTRIC &&
+                                    obj.kind != CadKind.SKETCH_CIRCLE
+
+                                if (showCenters) {
+                                    val ctr2D = SketchGridTools.getSketchCenterInFrame(obj, activeFrame)
+                                    if (ctr2D != null) {
+                                        val sp = camera.project(activeFrame.toWorld3D(ctr2D), w, h)
+                                        if (sp.visible) {
+                                            val c = Offset(sp.x, sp.y)
+                                            val isPending = pendingConstraintPick?.objId == obj.objId &&
+                                                pendingConstraintPick.isCenterOrCircle
+                                            val ringColor = if (isPending) PrecisionAmber else ElectricCyan
+                                            drawCircle(ringColor.copy(alpha = if (isPending) 0.34f else 0.22f), radius = (if (isPending) 14f else 10.5f) * d, center = c)
+                                            drawCircle(ringColor, radius = (if (isPending) 7.5f else 5.5f) * d, center = c, style = Stroke(width = 2.1f * d))
+                                            drawCircle(ringColor, radius = 2.4f * d, center = c)
+                                        }
+                                    }
+                                }
+                                if (showEdges) {
+                                    for (i in loop2D.indices) {
+                                        val mid = (loop2D[i] + loop2D[(i + 1) % loop2D.size]) * 0.5f
+                                        val sp = camera.project(activeFrame.toWorld3D(mid), w, h)
+                                        if (!sp.visible) continue
+                                        val c = Offset(sp.x, sp.y)
+                                        val isPending = pendingConstraintPick?.objId == obj.objId &&
+                                            !pendingConstraintPick.isCenterOrCircle &&
+                                            pendingConstraintPick.edgeIndex == i
+                                        val dotColor = if (isPending) PrecisionAmber else SignalLime
+                                        drawCircle(dotColor.copy(alpha = if (isPending) 0.34f else 0.22f), radius = (if (isPending) 12.5f else 9f) * d, center = c)
+                                        drawCircle(dotColor, radius = (if (isPending) 5.2f else 3.6f) * d, center = c)
+                                    }
+                                }
+                            }
+                            else -> Unit
+                        }
+                    }
+                }
+                if (isSelected && textMeasurer != null && showStaticSketchDimBadges) {
                     val d = density.coerceAtLeast(1f)
                     val segDims = SketchConstraintSolver.extractSegmentDimensions(obj, mesh).take(8)
                     for (seg in segDims) {
@@ -247,6 +357,7 @@ object CadViewportRenderer {
                             w = w,
                             h = h,
                             d = d,
+                            isDarkStudio = isDarkStudio,
                         )
                     }
                 }
@@ -257,15 +368,16 @@ object CadViewportRenderer {
 
             val isCutter = obj.objId in cutterSet
             val isEdgeToolSelected = isSelected && (activeTool == CadTool.FILLET || activeTool == CadTool.CHAMFER)
+            val edgeInk = if (isDarkStudio) ObsidianInkPrimary else InkPrimary
             val edgeColor = when {
                 isEdgeToolSelected && activeTool == CadTool.CHAMFER -> SignalCoral
                 isEdgeToolSelected && activeTool == CadTool.FILLET -> ElectricCyan
                 isCutter -> SignalCoral.copy(alpha = 0.96f)
-                isSelected -> InkPrimary.copy(alpha = 0.94f)
-                shadingMode == ShadingMode.WIREFRAME -> InkPrimary.copy(alpha = 0.88f)
+                isSelected -> (if (isDarkStudio) SelectionYellow else InkPrimary).copy(alpha = 0.94f)
+                shadingMode == ShadingMode.WIREFRAME -> edgeInk.copy(alpha = 0.88f)
                 shadingMode == ShadingMode.XRAY -> ElectricCyan.copy(alpha = 0.62f)
-                shadingMode == ShadingMode.SHADED -> InkPrimary.copy(alpha = 0.84f)
-                else -> InkPrimary.copy(alpha = 0.48f)
+                shadingMode == ShadingMode.SHADED -> edgeInk.copy(alpha = 0.84f)
+                else -> edgeInk.copy(alpha = 0.48f)
             }
             val strokeWidth = when {
                 isEdgeToolSelected -> 3.4f
@@ -295,6 +407,7 @@ object CadViewportRenderer {
                 w = w,
                 h = h,
                 section = sectionResult,
+                isDarkStudio = isDarkStudio,
                 textMeasurer = textMeasurer,
             )
         }
@@ -308,6 +421,54 @@ object CadViewportRenderer {
             selectedSet = selectedSet,
         )
 
+        // 4b. Persistent geometric constraint glyph badges (∥, ⊥, ◎, =) & dashed partner link lines
+        val hasAnySketchConstraint = objects.any {
+            it.visible && it.kind.isSketchKind && it.sketchConstraints.isNotEmpty()
+        }
+        if (hasAnySketchConstraint) {
+            val d = density.coerceAtLeast(1f)
+            val activeFrame = customSketchPlaneFrame ?: SketchPlaneFrame.fromSketchPlane(sketchPlane)
+            val glyphs = SketchGeometricConstraints.buildConstraintGlyphs(objects, activeFrame)
+            val linkDash = PathEffect.dashPathEffect(floatArrayOf(4f * d, 4f * d), 0f)
+            for (g in glyphs) {
+                val spA = camera.project(g.anchor3D, w, h)
+                if (!spA.visible) continue
+                val cA = Offset(spA.x, spA.y)
+                val accent = when (g.kind) {
+                    SketchConstraintKind.PARALLEL -> ElectricCyan
+                    SketchConstraintKind.PERPENDICULAR -> PrecisionAmber
+                    SketchConstraintKind.CONCENTRIC -> SignalCoral
+                    SketchConstraintKind.EQUAL_LENGTH -> SignalLime
+                    else -> ElectricCyan
+                }
+                val partner3D = g.partnerAnchor3D
+                if (partner3D != null && (partner3D - g.anchor3D).length() > 0.05f) {
+                    val spB = camera.project(partner3D, w, h)
+                    if (spB.visible) {
+                        drawLine(
+                            color = accent.copy(alpha = 0.52f),
+                            start = cA,
+                            end = Offset(spB.x, spB.y),
+                            strokeWidth = 1.4f * d,
+                            pathEffect = linkDash,
+                        )
+                    }
+                }
+                if (textMeasurer != null) {
+                    drawMeasureBadge(
+                        textMeasurer = textMeasurer,
+                        text = g.symbol,
+                        center = Offset(cA.x, cA.y + 13f * d),
+                        accent = accent,
+                        w = w,
+                        h = h,
+                        d = d,
+                        isDarkStudio = isDarkStudio,
+                    )
+                }
+            }
+        }
+
         // 5. Draft sketch preview (Line chain, 3-Point Arc, Catmull-Rom Spline, Rect/Circle)
         drawDraftSketch(
             camera = camera,
@@ -320,6 +481,7 @@ object CadViewportRenderer {
             curveControlPoints = draftCurveControlPoints,
             dragStart = dragSketchStart,
             dragEnd = dragSketchEnd,
+            isDarkStudio = isDarkStudio,
             textMeasurer = textMeasurer,
         )
 
@@ -353,13 +515,25 @@ object CadViewportRenderer {
                 }
                 CadTool.FILLET, CadTool.CHAMFER -> {
                     if (primaryMesh != null && primaryMesh.triangles.isNotEmpty()) {
+                        val isFillet = activeTool == CadTool.FILLET
+                        val amount = if (isFillet) primaryObj.filletRadius else primaryObj.chamferAmount
+                        val handleGeom = EdgeBevelHandle.computeHandle(
+                            obj = primaryObj,
+                            mesh = primaryMesh,
+                            camera = camera,
+                            isFillet = isFillet,
+                            amountUnits = amount,
+                        )
                         drawEdgeBevelHandle(
                             camera = camera,
                             w = w,
                             h = h,
-                            mesh = primaryMesh,
-                            isFillet = activeTool == CadTool.FILLET,
-                            amount = if (activeTool == CadTool.FILLET) primaryObj.filletRadius else primaryObj.chamferAmount,
+                            geom = handleGeom,
+                            isDragging = isDraggingEdgeBevel,
+                            snapStepMm = bevelSnapStepMm,
+                            gridSnap = gridSnap,
+                            isDarkStudio = isDarkStudio,
+                            textMeasurer = textMeasurer,
                         )
                     }
                 }
@@ -378,6 +552,7 @@ object CadViewportRenderer {
                 targetMode = measureTargetMode,
                 picks = measurePicks,
                 readout = measureReadout,
+                isDarkStudio = isDarkStudio,
                 textMeasurer = textMeasurer,
             )
         }
@@ -389,7 +564,138 @@ object CadViewportRenderer {
                 w = w,
                 h = h,
                 indicator = snapIndicator,
+                isDarkStudio = isDarkStudio,
                 textMeasurer = textMeasurer,
+            )
+        }
+
+        // 9. Real-time FDM Overhang / CNC Undercut Heatmap Overlay
+        if (showOverhangHeatmap) {
+            drawOverhangHeatmapOverlay(
+                camera = camera,
+                w = w,
+                h = h,
+                objects = objects,
+                meshes = meshes,
+                byId = byId,
+                processMode = mfgProcessMode,
+                textMeasurer = textMeasurer,
+                isDarkStudio = isDarkStudio,
+            )
+        }
+    }
+
+    private fun DrawScope.drawOverhangHeatmapOverlay(
+        camera: CadCamera,
+        w: Float,
+        h: Float,
+        objects: List<CadObjectDescriptor>,
+        meshes: Map<String, CadMesh>,
+        byId: Map<String, CadObjectDescriptor>,
+        processMode: MfgProcessMode,
+        textMeasurer: TextMeasurer?,
+        isDarkStudio: Boolean,
+    ) {
+        val eye = camera.eyePosition()
+        val (_, _, forward) = camera.basis()
+        val triPath = Path()
+        val minAngleDeg = processMode.overhangThresholdDeg
+        val severeAngleDeg = processMode.severeOverhangDeg
+        var shadedCount = 0
+        var severeCount = 0
+
+        for (obj in objects) {
+            if (!obj.kind.isGeometryKind || obj.kind.isSketchKind) continue
+            if (!SceneHierarchy.isEffectivelyVisible(obj, byId)) continue
+            val mesh = meshes[obj.objId] ?: continue
+            if (mesh.triangles.isEmpty()) continue
+            val basePlaneY = mesh.boundsMin.y + 0.03f
+
+            for (tri in mesh.triangles) {
+                if (tri.normal.y >= -0.05f) continue
+                val centerY = (tri.v0.y + tri.v1.y + tri.v2.y) * (1f / 3f)
+                if (centerY <= basePlaneY) continue // resting on print bed / fixture base
+
+                // Angle measured from vertical axis (0° = straight down, 90° = vertical wall)
+                val nLen = tri.normal.length()
+                if (nLen <= 1e-5f) continue
+                val downDot = (-tri.normal.y / nLen).coerceIn(-1f, 1f)
+                // Convert to overhang angle from vertical wall (0° = vertical, 90° = flat underside)
+                val overhangFromVerticalDeg = (kotlin.math.asin(downDot) * (180.0 / kotlin.math.PI)).toFloat()
+                if (overhangFromVerticalDeg < minAngleDeg) continue
+
+                val center = (tri.v0 + tri.v1 + tri.v2) * (1f / 3f)
+                val toEye = if (camera.orthographic) -forward else (eye - center)
+                if (tri.normal.dot(toEye) <= -0.05f) continue
+
+                val p0 = camera.project(tri.v0, w, h)
+                val p1 = camera.project(tri.v1, w, h)
+                val p2 = camera.project(tri.v2, w, h)
+                if (!p0.visible || !p1.visible || !p2.visible) continue
+
+                val isSevere = overhangFromVerticalDeg >= severeAngleDeg
+                val fill = if (isSevere) {
+                    severeCount++
+                    SignalCoral.copy(alpha = 0.56f)
+                } else {
+                    PrecisionAmber.copy(alpha = 0.44f)
+                }
+                val strokeColor = if (isSevere) SignalCoral.copy(alpha = 0.72f) else PrecisionAmber.copy(alpha = 0.58f)
+
+                triPath.reset()
+                triPath.moveTo(p0.x, p0.y)
+                triPath.lineTo(p1.x, p1.y)
+                triPath.lineTo(p2.x, p2.y)
+                triPath.close()
+                drawPath(triPath, color = fill)
+                drawPath(triPath, color = strokeColor, style = Stroke(width = 0.9f))
+                shadedCount++
+            }
+        }
+
+        if (textMeasurer != null) {
+            val d = density.coerceAtLeast(1f)
+            val label = if (shadedCount == 0) {
+                "${processMode.label} HEATMAP: NO OVERHANGS >${minAngleDeg.toInt()}°"
+            } else {
+                "${processMode.label} HEATMAP: AMBER >${minAngleDeg.toInt()}° · RED >${severeAngleDeg.toInt()}° ($severeCount crit)"
+            }
+            val layout = textMeasurer.measure(
+                text = label,
+                style = TextStyle(
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isDarkStudio) Color(0xFFF3F4F6) else Color(0xFF111827),
+                ),
+            )
+            val padX = 10f * d
+            val padY = 4f * d
+            val pillW = layout.size.width + padX * 2f
+            val pillH = layout.size.height + padY * 2f
+            val pillX = (w - pillW) * 0.5f
+            val pillY = 108f * d
+            val bg = if (isDarkStudio) Color(0xCC111827) else Color(0xE6FFFFFF)
+            val border = when {
+                severeCount > 0 -> SignalCoral
+                shadedCount > 0 -> PrecisionAmber
+                else -> SignalLime
+            }
+            drawRoundRect(
+                color = bg,
+                topLeft = Offset(pillX, pillY),
+                size = androidx.compose.ui.geometry.Size(pillW, pillH),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(999f, 999f),
+            )
+            drawRoundRect(
+                color = border.copy(alpha = 0.8f),
+                topLeft = Offset(pillX, pillY),
+                size = androidx.compose.ui.geometry.Size(pillW, pillH),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(999f, 999f),
+                style = Stroke(width = 1.4f * d),
+            )
+            drawText(
+                textLayoutResult = layout,
+                topLeft = Offset(pillX + padX, pillY + padY),
             )
         }
     }
@@ -398,38 +704,258 @@ object CadViewportRenderer {
         camera: CadCamera,
         w: Float,
         h: Float,
-        mesh: CadMesh,
-        isFillet: Boolean,
-        amount: Float,
+        geom: EdgeBevelHandleGeometry,
+        isDragging: Boolean,
+        snapStepMm: Float,
+        gridSnap: Boolean,
+        isDarkStudio: Boolean,
+        textMeasurer: TextMeasurer?,
     ) {
         val d = density.coerceAtLeast(1f)
-        val anchor = Vec3(mesh.center.x, mesh.boundsMax.y, mesh.center.z)
-        val handleTip = anchor + Vec3(0f, 0.55f + amount * 0.8f, 0f)
-        val p0 = camera.project(anchor, w, h)
-        val p1 = camera.project(handleTip, w, h)
+        val accent = if (geom.isFillet) ElectricCyan else PrecisionAmber
+        val secondaryStroke = if (isDarkStudio) Color(0xCCFFFFFF) else Color(0xCC111820)
+
+        // 1. Highlight target edge (or full circular rim for cylinder/cone)
+        if (geom.isCircularRim && geom.rimCirclePoints.size >= 2) {
+            val rimPath = Path()
+            var started = false
+            for (pt in geom.rimCirclePoints) {
+                val sp = camera.project(pt, w, h)
+                if (!sp.visible) continue
+                if (!started) {
+                    rimPath.moveTo(sp.x, sp.y)
+                    started = true
+                } else {
+                    rimPath.lineTo(sp.x, sp.y)
+                }
+            }
+            if (started) {
+                drawPath(
+                    path = rimPath,
+                    color = accent.copy(alpha = if (isDragging) 0.35f else 0.22f),
+                    style = Stroke(width = 7f * d, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                )
+                drawPath(
+                    path = rimPath,
+                    color = accent.copy(alpha = 0.92f),
+                    style = Stroke(width = 2.6f * d, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                )
+            }
+        } else {
+            val ea = camera.project(geom.edgeStart, w, h)
+            val eb = camera.project(geom.edgeEnd, w, h)
+            if (ea.visible && eb.visible) {
+                val aOff = Offset(ea.x, ea.y)
+                val bOff = Offset(eb.x, eb.y)
+                drawLine(
+                    color = accent.copy(alpha = if (isDragging) 0.38f else 0.24f),
+                    start = aOff,
+                    end = bOff,
+                    strokeWidth = 8.5f * d,
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    color = accent,
+                    start = aOff,
+                    end = bOff,
+                    strokeWidth = 3f * d,
+                    cap = StrokeCap.Round,
+                )
+            }
+        }
+
+        // 2. Live 3D cross-section preview (tangent quarter-circle arc for fillet, 45° miter line for chamfer)
+        val previewPts = EdgeBevelHandle.buildCrossSectionPreview(geom, segments = 14)
+        val previewPath = Path()
+        var pStarted = false
+        for (pt in previewPts) {
+            val sp = camera.project(pt, w, h)
+            if (!sp.visible) continue
+            if (!pStarted) {
+                previewPath.moveTo(sp.x, sp.y)
+                pStarted = true
+            } else {
+                previewPath.lineTo(sp.x, sp.y)
+            }
+        }
+        if (pStarted) {
+            drawPath(
+                path = previewPath,
+                color = accent,
+                style = Stroke(width = (if (isDragging) 3.4f else 2.6f) * d, cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+            // Subtle dashed setback guides from preview ends back to corner edgeMid
+            val midSp = camera.project(geom.edgeMid, w, h)
+            val firstSp = camera.project(previewPts.first(), w, h)
+            val lastSp = camera.project(previewPts.last(), w, h)
+            val dash = PathEffect.dashPathEffect(floatArrayOf(4f * d, 3f * d), 0f)
+            if (midSp.visible && firstSp.visible) {
+                drawLine(
+                    color = accent.copy(alpha = 0.55f),
+                    start = Offset(firstSp.x, firstSp.y),
+                    end = Offset(midSp.x, midSp.y),
+                    strokeWidth = 1.4f * d,
+                    pathEffect = dash,
+                )
+            }
+            if (midSp.visible && lastSp.visible) {
+                drawLine(
+                    color = accent.copy(alpha = 0.55f),
+                    start = Offset(lastSp.x, lastSp.y),
+                    end = Offset(midSp.x, midSp.y),
+                    strokeWidth = 1.4f * d,
+                    pathEffect = dash,
+                )
+            }
+        }
+
+        // 3. Outward 45° interactive arrow handle + precision drag track ruler
+        val p0 = camera.project(geom.edgeMid, w, h)
+        val p1 = camera.project(geom.handleTip, w, h)
         if (!p0.visible || !p1.visible) return
 
-        val accent = if (isFillet) ElectricCyan else PrecisionAmber
         val startOff = Offset(p0.x, p0.y)
         val tipOff = Offset(p1.x, p1.y)
+        val maxLen = EdgeBevelHandle.MIN_HANDLE_LENGTH_UNITS + geom.maxRadiusUnits * EdgeBevelHandle.HANDLE_RADIUS_GAIN
+        val pMax = camera.project(geom.edgeMid + geom.handleDir * maxLen, w, h)
+        if (pMax.visible) {
+            val maxOff = Offset(pMax.x, pMax.y)
+            val rulerDash = PathEffect.dashPathEffect(floatArrayOf(3f * d, 4f * d), 0f)
+            drawLine(
+                color = secondaryStroke.copy(alpha = if (isDragging) 0.52f else 0.25f),
+                start = startOff,
+                end = maxOff,
+                strokeWidth = 1.4f * d,
+                pathEffect = rulerDash,
+            )
+            // Millimeter tick marks along the arrow track while dragging
+            if (isDragging && geom.maxRadiusUnits > 0.05f) {
+                val trackVec = maxOff - startOff
+                val trackLen = trackVec.getDistance()
+                if (trackLen > 12f * d) {
+                    val perp = Offset(-trackVec.y / trackLen, trackVec.x / trackLen)
+                    val tickStepUnits = (if (gridSnap) snapStepMm else 1.0f).coerceAtLeast(0.5f) / CadKernelMath.UNITS_TO_MM
+                    val tickCount = (geom.maxRadiusUnits / tickStepUnits).toInt().coerceIn(2, 16)
+                    for (i in 1..tickCount) {
+                        val u = (i * tickStepUnits).coerceAtMost(geom.maxRadiusUnits)
+                        val tLen = EdgeBevelHandle.MIN_HANDLE_LENGTH_UNITS + u * EdgeBevelHandle.HANDLE_RADIUS_GAIN
+                        val frac = (tLen / maxLen).coerceIn(0f, 1f)
+                        val tickCenter = Offset(startOff.x + trackVec.x * frac, startOff.y + trackVec.y * frac)
+                        val halfTick = (if (i == tickCount) 5.5f else 3.2f) * d
+                        drawLine(
+                            color = accent.copy(alpha = if (i == tickCount) 0.9f else 0.5f),
+                            start = tickCenter - perp * halfTick,
+                            end = tickCenter + perp * halfTick,
+                            strokeWidth = 1.4f * d,
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                }
+            }
+        }
 
+        // Solid handle shaft
         drawLine(
-            color = accent.copy(alpha = 0.9f),
+            color = accent.copy(alpha = 0.95f),
             start = startOff,
             end = tipOff,
-            strokeWidth = 2.6f * d,
+            strokeWidth = (if (isDragging) 3.4f else 2.8f) * d,
             cap = StrokeCap.Round,
         )
+
+        // Precision triangular arrowhead pointing outward along handleDir
+        val deltaScreen = tipOff - startOff
+        val dLen = deltaScreen.getDistance()
+        if (dLen > 8f * d) {
+            val ux = deltaScreen.x / dLen
+            val uy = deltaScreen.y / dLen
+            val px = -uy
+            val py = ux
+            val headLen = 10f * d
+            val headHalfW = 5f * d
+            val arrowBase = Offset(tipOff.x - ux * (headLen + 6f * d), tipOff.y - uy * (headLen + 6f * d))
+            val arrowTip = Offset(tipOff.x - ux * (5f * d), tipOff.y - uy * (5f * d))
+            val headPath = Path().apply {
+                moveTo(arrowTip.x, arrowTip.y)
+                lineTo(arrowBase.x + px * headHalfW, arrowBase.y + py * headHalfW)
+                lineTo(arrowBase.x - px * headHalfW, arrowBase.y - py * headHalfW)
+                close()
+            }
+            drawPath(headPath, color = accent)
+        }
+
+        // Anchor dot on edge midpoint
         drawCircle(
-            color = accent.copy(alpha = 0.25f),
-            radius = 12f * d,
+            color = if (isDarkStudio) StudioObsidian else Color.White,
+            radius = 5.2f * d,
+            center = startOff,
+        )
+        drawCircle(
+            color = accent,
+            radius = 3.5f * d,
+            center = startOff,
+        )
+
+        // Interactive circular grab ring at handle tip
+        drawCircle(
+            color = accent.copy(alpha = if (isDragging) 0.34f else 0.22f),
+            radius = (if (isDragging) 20f else 15f) * d,
+            center = tipOff,
+        )
+        drawCircle(
+            color = if (isDarkStudio) Color(0xE0161A20) else Color(0xEEFFFFFF),
+            radius = (if (isDragging) 10.5f else 9f) * d,
             center = tipOff,
         )
         drawCircle(
             color = accent,
-            radius = 5.5f * d,
+            radius = (if (isDragging) 10.5f else 9f) * d,
+            center = tipOff,
+            style = Stroke(width = 2.6f * d),
+        )
+        drawCircle(
+            color = accent,
+            radius = (if (isDragging) 4.2f else 3.4f) * d,
             center = tipOff,
         )
+
+        // 4. Crisp frosted numeric pill badge right beside the grab ring
+        if (textMeasurer != null) {
+            val atMax = geom.radiusUnits >= geom.maxRadiusUnits - 0.005f && geom.radiusUnits > 0.01f
+            val baseLabel = EdgeBevelHandle.formatLabel(geom.isFillet, geom.radiusUnits)
+            val badgeText = if (atMax) "$baseLabel MAX" else baseLabel
+            val layout = textMeasurer.measure(
+                text = badgeText,
+                style = TextStyle(
+                    color = if (isDarkStudio) ObsidianInkPrimary else InkPrimary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                ),
+            )
+            val padH = 8f * d
+            val padV = 4f * d
+            val pillW = layout.size.width + padH * 2f
+            val pillH = layout.size.height + padV * 2f
+            val bx = (tipOff.x + 16f * d).coerceIn(8f * d, (w - pillW - 8f * d).coerceAtLeast(8f * d))
+            val by = (tipOff.y - pillH * 0.5f).coerceIn(8f * d, (h - pillH - 8f * d).coerceAtLeast(8f * d))
+            drawRoundRect(
+                color = if (isDarkStudio) Color(0xE0161A20) else Color(0xE8F6F8FA),
+                topLeft = Offset(bx, by),
+                size = Size(pillW, pillH),
+                cornerRadius = CornerRadius(pillH * 0.5f, pillH * 0.5f),
+            )
+            drawRoundRect(
+                color = accent.copy(alpha = if (isDragging) 0.95f else 0.72f),
+                topLeft = Offset(bx, by),
+                size = Size(pillW, pillH),
+                cornerRadius = CornerRadius(pillH * 0.5f, pillH * 0.5f),
+                style = Stroke(width = 1.4f * d),
+            )
+            drawText(
+                textLayoutResult = layout,
+                topLeft = Offset(bx + padH, by + padV),
+            )
+        }
     }
 
     private fun DrawScope.drawSnapIndicatorOverlay(
@@ -437,6 +963,7 @@ object CadViewportRenderer {
         w: Float,
         h: Float,
         indicator: SnapIndicator,
+        isDarkStudio: Boolean,
         textMeasurer: TextMeasurer?,
     ) {
         val d = density.coerceAtLeast(1f)
@@ -505,6 +1032,7 @@ object CadViewportRenderer {
                     w = w,
                     h = h,
                     d = d,
+                    isDarkStudio = isDarkStudio,
                 )
             }
         }
@@ -519,6 +1047,7 @@ object CadViewportRenderer {
         targetMode: MeasureTargetMode,
         picks: List<MeasurePick>,
         readout: MeasureReadout?,
+        isDarkStudio: Boolean,
         textMeasurer: TextMeasurer?,
     ) {
         val d = density.coerceAtLeast(1f)
@@ -591,6 +1120,7 @@ object CadViewportRenderer {
                         w = w,
                         h = h,
                         d = d,
+                        isDarkStudio = isDarkStudio,
                     )
                 }
             }
@@ -625,6 +1155,7 @@ object CadViewportRenderer {
                         w = w,
                         h = h,
                         d = d,
+                        isDarkStudio = isDarkStudio,
                     )
                 }
             }
@@ -670,6 +1201,7 @@ object CadViewportRenderer {
                         w = w,
                         h = h,
                         d = d,
+                        isDarkStudio = isDarkStudio,
                     )
                 }
             }
@@ -684,7 +1216,7 @@ object CadViewportRenderer {
             val col = pointColors.getOrElse(idx) { ElectricCyan }
             drawCircle(color = col.copy(alpha = 0.25f), radius = 11f * d, center = off)
             drawCircle(color = col, radius = 4.8f * d, center = off)
-            drawCircle(color = StudioObsidian, radius = 2.0f * d, center = off)
+            drawCircle(color = if (isDarkStudio) ObsidianCanvas else StudioObsidian, radius = 2.0f * d, center = off)
             drawMeasureBadge(
                 textMeasurer = textMeasurer,
                 text = "P${idx + 1}",
@@ -693,6 +1225,7 @@ object CadViewportRenderer {
                 w = w,
                 h = h,
                 d = d,
+                isDarkStudio = isDarkStudio,
             )
         }
     }
@@ -705,12 +1238,14 @@ object CadViewportRenderer {
         w: Float,
         h: Float,
         d: Float,
+        isDarkStudio: Boolean = false,
     ) {
         if (textMeasurer == null) return
+        val resolvedAccent = if (isDarkStudio && accent == ElectricCyan) SelectionYellow else accent
         val layout = textMeasurer.measure(
             text = text,
             style = TextStyle(
-                color = accent,
+                color = resolvedAccent,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
             ),
@@ -722,17 +1257,28 @@ object CadViewportRenderer {
         val left = (center.x - boxW * 0.5f).coerceIn(6f * d, (w - boxW - 6f * d).coerceAtLeast(6f * d))
         val top = (center.y - boxH * 0.5f).coerceIn(6f * d, (h - boxH - 6f * d).coerceAtLeast(6f * d))
 
+        val badgeFill = if (isDarkStudio) {
+            Color(0xFF1A2128).copy(alpha = 0.90f)
+        } else {
+            HardwareCard.copy(alpha = 0.96f)
+        }
+        val badgeStroke = if (isDarkStudio) {
+            ObsidianInkPrimary.copy(alpha = 0.28f)
+        } else {
+            InkPrimary.copy(alpha = 0.72f)
+        }
+
         drawRoundRect(
-            color = HardwareCard.copy(alpha = 0.96f),
+            color = badgeFill,
             topLeft = Offset(left, top),
             size = Size(boxW, boxH),
-            cornerRadius = CornerRadius(4f * d, 4f * d),
+            cornerRadius = CornerRadius(6f * d, 6f * d),
         )
         drawRoundRect(
-            color = InkPrimary.copy(alpha = 0.72f),
+            color = badgeStroke,
             topLeft = Offset(left, top),
             size = Size(boxW, boxH),
-            cornerRadius = CornerRadius(4f * d, 4f * d),
+            cornerRadius = CornerRadius(6f * d, 6f * d),
             style = Stroke(width = 1.0f * d),
         )
         drawText(
@@ -741,14 +1287,22 @@ object CadViewportRenderer {
         )
     }
 
-    private fun DrawScope.drawViewfinderReticleGrid(w: Float, h: Float) {
+    private fun DrawScope.drawViewfinderReticleGrid(
+        w: Float,
+        h: Float,
+        isDarkStudio: Boolean = false,
+    ) {
         val d = density.coerceAtLeast(1f)
         val cols = 5
         val rows = 4
         val stepX = w / (cols + 1)
         val stepY = h / (rows + 1)
         val tickArm = 5.5f * d
-        val reticleInk = InkPrimary.copy(alpha = 0.16f)
+        val reticleInk = if (isDarkStudio) {
+            ObsidianInkPrimary.copy(alpha = 0.22f)
+        } else {
+            InkPrimary.copy(alpha = 0.16f)
+        }
         for (c in 1..cols) {
             val cx = c * stepX
             for (r in 1..rows) {
@@ -757,14 +1311,15 @@ object CadViewportRenderer {
                 drawLine(reticleInk, Offset(cx, cy - tickArm), Offset(cx, cy + tickArm), strokeWidth = 1f * d)
             }
         }
-        // Center bright chartreuse/lime optical crosshair reticle
+        // Center luminous yellow optical crosshair reticle (VWFNDR reference)
         val midX = w * 0.5f
         val midY = h * 0.5f
-        val centerArm = 11f * d
-        drawLine(InkPrimary.copy(alpha = 0.25f), Offset(midX - centerArm, midY), Offset(midX + centerArm, midY), strokeWidth = 2.6f * d)
-        drawLine(InkPrimary.copy(alpha = 0.25f), Offset(midX, midY - centerArm), Offset(midX, midY + centerArm), strokeWidth = 2.6f * d)
-        drawLine(SignalLime, Offset(midX - centerArm, midY), Offset(midX + centerArm, midY), strokeWidth = 1.5f * d)
-        drawLine(SignalLime, Offset(midX, midY - centerArm), Offset(midX, midY + centerArm), strokeWidth = 1.5f * d)
+        val centerArm = 12f * d
+        val haloInk = if (isDarkStudio) SelectionYellow.copy(alpha = 0.22f) else InkPrimary.copy(alpha = 0.22f)
+        drawLine(haloInk, Offset(midX - centerArm, midY), Offset(midX + centerArm, midY), strokeWidth = 2.8f * d)
+        drawLine(haloInk, Offset(midX, midY - centerArm), Offset(midX, midY + centerArm), strokeWidth = 2.8f * d)
+        drawLine(SelectionYellow, Offset(midX - centerArm, midY), Offset(midX + centerArm, midY), strokeWidth = 1.5f * d)
+        drawLine(SelectionYellow, Offset(midX, midY - centerArm), Offset(midX, midY + centerArm), strokeWidth = 1.5f * d)
     }
 
     private fun DrawScope.drawSceneLightGizmos(
@@ -945,6 +1500,7 @@ object CadViewportRenderer {
         w: Float,
         h: Float,
         section: SectionCutResult,
+        isDarkStudio: Boolean,
         textMeasurer: TextMeasurer?,
     ) {
         val d = density.coerceAtLeast(1f)
@@ -1024,6 +1580,7 @@ object CadViewportRenderer {
                 w = w,
                 h = h,
                 d = d,
+                isDarkStudio = isDarkStudio,
             )
         }
     }
@@ -1035,127 +1592,292 @@ object CadViewportRenderer {
         activeTool: CadTool,
         sketchPlane: SketchPlane,
         customFrame: SketchPlaneFrame?,
+        gridSnap: Boolean,
+        showInfiniteGrid: Boolean,
+        orthoViewLocked: Boolean,
         moveSnapMm: Float,
+        isDarkStudio: Boolean = false,
         textMeasurer: TextMeasurer?,
     ) {
-        val gridHalf = 6
-        for (i in -gridHalf..gridHalf) {
-            val isOrigin = i == 0
-            val minorColor = HardwareHairline.copy(alpha = 0.55f)
-            val majorColor = InkPrimary.copy(alpha = 0.22f)
-            val lineCol = if (i % 2 == 0) majorColor else minorColor
+        val d = density.coerceAtLeast(1f)
+        val show2DSketchGrid = activeTool.isSketchTool || customFrame != null || orthoViewLocked
+        val floorFrame = SketchPlaneFrame.fromSketchPlane(SketchPlane.XZ)
+        val floorSpec = InfiniteGridMath.computeBounds(
+            camera = camera,
+            viewW = w,
+            viewH = h,
+            frame = floorFrame,
+            explicitSnapMm = null,
+        )
 
-            if (!isOrigin) {
-                val p1 = camera.project(Vec3(i.toFloat(), 0f, -gridHalf.toFloat()), w, h)
-                val p2 = camera.project(Vec3(i.toFloat(), 0f, gridHalf.toFloat()), w, h)
-                if (p1.visible && p2.visible) {
-                    drawLine(lineCol, Offset(p1.x, p1.y), Offset(p2.x, p2.y), strokeWidth = 1f)
-                }
-                val q1 = camera.project(Vec3(-gridHalf.toFloat(), 0f, i.toFloat()), w, h)
-                val q2 = camera.project(Vec3(gridHalf.toFloat(), 0f, i.toFloat()), w, h)
-                if (q1.visible && q2.visible) {
-                    drawLine(lineCol, Offset(q1.x, q1.y), Offset(q2.x, q2.y), strokeWidth = 1f)
+        val baseMinorAlpha = if (isDarkStudio) 0.11f else 0.48f
+        val baseMajorAlpha = if (isDarkStudio) 0.22f else 0.22f
+        val minorBase = if (isDarkStudio) Color(0xFFFFFFFF) else HardwareHairline
+        val majorBase = if (isDarkStudio) Color(0xFFFFFFFF) else InkPrimary
+
+        // Draw segmented faded line along world space so infinite grid edges dissolve smoothly
+        fun drawFadedWorldLine(
+            start: Vec3,
+            end: Vec3,
+            color: Color,
+            baseAlpha: Float,
+            strokeWidth: Float,
+            isFloor: Boolean,
+            spec: InfiniteGridSpec,
+            frame: SketchPlaneFrame,
+        ) {
+            val segments = if (isFloor && !camera.orthographic) 4 else 3
+            for (seg in 0 until segments) {
+                val t0 = seg.toFloat() / segments.toFloat()
+                val t1 = (seg + 1).toFloat() / segments.toFloat()
+                val w0 = start + (end - start) * t0
+                val w1 = start + (end - start) * t1
+                val midUv = frame.toPlane2D(w0 + (w1 - w0) * 0.5f)
+                val fade = spec.fadeAlpha(midUv.u, midUv.v)
+                if (fade <= 0.02f) continue
+                val p0 = camera.project(w0, w, h)
+                val p1 = camera.project(w1, w, h)
+                if (p0.visible && p1.visible) {
+                    drawLine(
+                        color = color.copy(alpha = baseAlpha * fade),
+                        start = Offset(p0.x, p0.y),
+                        end = Offset(p1.x, p1.y),
+                        strokeWidth = strokeWidth,
+                    )
                 }
             }
         }
 
-        // Origin X (Red) and Z (Blue) axes on floor, plus short Y (Green) stem
-        val oxNeg = camera.project(Vec3(-gridHalf.toFloat(), 0f, 0f), w, h)
-        val oxPos = camera.project(Vec3(gridHalf.toFloat(), 0f, 0f), w, h)
-        if (oxNeg.visible && oxPos.visible) {
-            drawLine(AxisRed.copy(alpha = 0.55f), Offset(oxNeg.x, oxNeg.y), Offset(oxPos.x, oxPos.y), 2f)
+        // 2a. Global infinite XZ floor grid (camera-centered, world-anchored)
+        val verticalSketchActive = show2DSketchGrid && (customFrame != null || sketchPlane != SketchPlane.XZ) &&
+            camera.orthographic
+        if (showInfiniteGrid && !verticalSketchActive) {
+            val minV = floorSpec.minVIdx * floorSpec.minorStepUnits
+            val maxV = floorSpec.maxVIdx * floorSpec.minorStepUnits
+            val minU = floorSpec.minUIdx * floorSpec.minorStepUnits
+            val maxU = floorSpec.maxUIdx * floorSpec.minorStepUnits
+            val gridAlphaScale = if (show2DSketchGrid && sketchPlane == SketchPlane.XZ && customFrame == null) 0.45f else 1f
+
+            for (i in floorSpec.minUIdx..floorSpec.maxUIdx) {
+                if (i == 0) continue
+                val coordU = i * floorSpec.minorStepUnits
+                val isMajor = kotlin.math.abs(i) % floorSpec.majorSubdivisions == 0
+                val col = if (isMajor) majorBase else minorBase
+                val alpha = (if (isMajor) baseMajorAlpha else baseMinorAlpha) * gridAlphaScale
+                val stroke = if (isMajor) 1.2f * d else 0.85f * d
+                drawFadedWorldLine(
+                    start = Vec3(coordU, 0f, minV),
+                    end = Vec3(coordU, 0f, maxV),
+                    color = col,
+                    baseAlpha = alpha,
+                    strokeWidth = stroke,
+                    isFloor = true,
+                    spec = floorSpec,
+                    frame = floorFrame,
+                )
+            }
+
+            for (j in floorSpec.minVIdx..floorSpec.maxVIdx) {
+                if (j == 0) continue
+                val coordV = j * floorSpec.minorStepUnits
+                val isMajor = kotlin.math.abs(j) % floorSpec.majorSubdivisions == 0
+                val col = if (isMajor) majorBase else minorBase
+                val alpha = (if (isMajor) baseMajorAlpha else baseMinorAlpha) * gridAlphaScale
+                val stroke = if (isMajor) 1.2f * d else 0.85f * d
+                drawFadedWorldLine(
+                    start = Vec3(minU, 0f, coordV),
+                    end = Vec3(maxU, 0f, coordV),
+                    color = col,
+                    baseAlpha = alpha,
+                    strokeWidth = stroke,
+                    isFloor = true,
+                    spec = floorSpec,
+                    frame = floorFrame,
+                )
+            }
+
+            // Subtle concentric drafting ring around origin (only when near view frustum)
+            val ringRadius = 4.2f
+            val distFromOrigin = kotlin.math.hypot(camera.target.x, camera.target.z)
+            if (distFromOrigin < floorSpec.halfExtentUnits * 0.9f && camera.distance < 38f) {
+                val ringSegments = 48
+                val ringColor = if (isDarkStudio) Color(0xFFFFFFFF).copy(alpha = 0.14f) else InkPrimary.copy(alpha = 0.13f)
+                var prevRingPt = camera.project(Vec3(ringRadius, 0f, 0f), w, h)
+                for (seg in 1..ringSegments) {
+                    val angle = (seg.toFloat() / ringSegments.toFloat()) * (2f * kotlin.math.PI.toFloat())
+                    val nextPt = camera.project(
+                        Vec3(kotlin.math.cos(angle) * ringRadius, 0f, kotlin.math.sin(angle) * ringRadius),
+                        w,
+                        h,
+                    )
+                    if (prevRingPt.visible && nextPt.visible) {
+                        drawLine(ringColor, Offset(prevRingPt.x, prevRingPt.y), Offset(nextPt.x, nextPt.y), strokeWidth = 1.05f * d)
+                    }
+                    prevRingPt = nextPt
+                }
+            }
         }
-        val ozNeg = camera.project(Vec3(0f, 0f, -gridHalf.toFloat()), w, h)
-        val ozPos = camera.project(Vec3(0f, 0f, gridHalf.toFloat()), w, h)
-        if (ozNeg.visible && ozPos.visible) {
-            drawLine(AxisBlue.copy(alpha = 0.55f), Offset(ozNeg.x, ozNeg.y), Offset(ozPos.x, ozPos.y), 2f)
+
+        // Origin X (Red) and Z (Blue) axes extending across visible infinite span + Y (Green) stem
+        val axisMinU = floorSpec.minUIdx * floorSpec.minorStepUnits
+        val axisMaxU = floorSpec.maxUIdx * floorSpec.minorStepUnits
+        val axisMinV = floorSpec.minVIdx * floorSpec.minorStepUnits
+        val axisMaxV = floorSpec.maxVIdx * floorSpec.minorStepUnits
+        val axisAlphaBoost = if (showInfiniteGrid) 1f else 0.52f
+
+        if (!verticalSketchActive) {
+            drawFadedWorldLine(
+                start = Vec3(axisMinU, 0f, 0f),
+                end = Vec3(axisMaxU, 0f, 0f),
+                color = AxisRed,
+                baseAlpha = (if (isDarkStudio) 0.72f else 0.58f) * axisAlphaBoost,
+                strokeWidth = 1.85f * d,
+                isFloor = true,
+                spec = floorSpec,
+                frame = floorFrame,
+            )
+            drawFadedWorldLine(
+                start = Vec3(0f, 0f, axisMinV),
+                end = Vec3(0f, 0f, axisMaxV),
+                color = AxisBlue,
+                baseAlpha = (if (isDarkStudio) 0.76f else 0.58f) * axisAlphaBoost,
+                strokeWidth = 1.85f * d,
+                isFloor = true,
+                spec = floorSpec,
+                frame = floorFrame,
+            )
         }
         val oy0 = camera.project(Vec3.ZERO, w, h)
         val oy1 = camera.project(Vec3(0f, 1.8f, 0f), w, h)
-        if (oy0.visible && oy1.visible) {
-            drawLine(AxisGreen.copy(alpha = 0.65f), Offset(oy0.x, oy0.y), Offset(oy1.x, oy1.y), 2f)
+        if (oy0.visible && oy1.visible && !camera.orthographic) {
+            drawLine(AxisGreen.copy(alpha = (if (isDarkStudio) 0.78f else 0.65f) * axisAlphaBoost), Offset(oy0.x, oy0.y), Offset(oy1.x, oy1.y), 1.9f * d)
         }
 
-        // Full 2D Sketch Plane Drafting Grid (supports face-snapped customFrame OR global SketchPlane)
-        if (activeTool.isSketchTool || customFrame != null) {
-            val d = density.coerceAtLeast(1f)
-            val s = if (customFrame != null) 3.5f else 5.0f
-            val step = SketchCurveEngine.adaptivePlaneGridStepUnits(moveSnapMm)
-            val stepsCount = (s / step).toInt().coerceIn(4, 20)
-            val clampedExtent = stepsCount * step
-            val gridAccent = if (customFrame != null) PrecisionAmber else ElectricCyan
+        // 2b. Infinite 2D Sketch Plane Drafting Grid (world-anchored, follows pan & respects snap spacing)
+        if (show2DSketchGrid) {
             val activeFrame = customFrame ?: SketchPlaneFrame.fromSketchPlane(sketchPlane)
+            val gridAccent = when {
+                orthoViewLocked -> SignalLime
+                customFrame != null -> PrecisionAmber
+                else -> ElectricCyan
+            }
+            val sketchSpec = InfiniteGridMath.computeBounds(
+                camera = camera,
+                viewW = w,
+                viewH = h,
+                frame = activeFrame,
+                explicitSnapMm = if (gridSnap) moveSnapMm else null,
+            )
 
-            val corners = listOf(
-                activeFrame.toWorld3D(Vec2(-clampedExtent, -clampedExtent)),
-                activeFrame.toWorld3D(Vec2(clampedExtent, -clampedExtent)),
-                activeFrame.toWorld3D(Vec2(clampedExtent, clampedExtent)),
-                activeFrame.toWorld3D(Vec2(-clampedExtent, clampedExtent)),
-            ).map { camera.project(it, w, h) }
+            if (showInfiniteGrid) {
+                val minU = sketchSpec.minUIdx * sketchSpec.minorStepUnits
+                val maxU = sketchSpec.maxUIdx * sketchSpec.minorStepUnits
+                val minV = sketchSpec.minVIdx * sketchSpec.minorStepUnits
+                val maxV = sketchSpec.maxVIdx * sketchSpec.minorStepUnits
 
-            if (corners.all { it.visible }) {
-                val planePath = Path().apply {
-                    moveTo(corners[0].x, corners[0].y)
-                    lineTo(corners[1].x, corners[1].y)
-                    lineTo(corners[2].x, corners[2].y)
-                    lineTo(corners[3].x, corners[3].y)
-                    close()
+                // Subtle drafting wash behind active face plane
+                if (customFrame != null) {
+                    val washHalf = kotlin.math.min(sketchSpec.halfExtentUnits * 0.6f, 6f)
+                    val corners = listOf(
+                        activeFrame.toWorld3D(Vec2(-washHalf, -washHalf)),
+                        activeFrame.toWorld3D(Vec2(washHalf, -washHalf)),
+                        activeFrame.toWorld3D(Vec2(washHalf, washHalf)),
+                        activeFrame.toWorld3D(Vec2(-washHalf, washHalf)),
+                    ).map { camera.project(it, w, h) }
+                    if (corners.all { it.visible }) {
+                        val planePath = Path().apply {
+                            moveTo(corners[0].x, corners[0].y)
+                            lineTo(corners[1].x, corners[1].y)
+                            lineTo(corners[2].x, corners[2].y)
+                            lineTo(corners[3].x, corners[3].y)
+                            close()
+                        }
+                        drawPath(planePath, color = gridAccent.copy(alpha = 0.06f))
+                    }
                 }
-                drawPath(planePath, color = gridAccent.copy(alpha = 0.06f))
-                drawPath(planePath, color = gridAccent.copy(alpha = 0.58f), style = Stroke(width = 1.6f * d))
+
+                // Infinite local U lines
+                for (i in sketchSpec.minUIdx..sketchSpec.maxUIdx) {
+                    val coordU = i * sketchSpec.minorStepUnits
+                    val isOriginLine = i == 0
+                    val isMajor = !isOriginLine && kotlin.math.abs(i) % sketchSpec.majorSubdivisions == 0
+                    val col = when {
+                        isOriginLine -> AxisGreen
+                        else -> gridAccent
+                    }
+                    val alpha = when {
+                        isOriginLine -> 0.80f
+                        isMajor -> if (isDarkStudio) 0.34f else 0.32f
+                        else -> if (isDarkStudio) 0.14f else 0.13f
+                    }
+                    val stroke = when {
+                        isOriginLine -> 1.85f * d
+                        isMajor -> 1.2f * d
+                        else -> 0.85f * d
+                    }
+                    drawFadedWorldLine(
+                        start = activeFrame.toWorld3D(Vec2(coordU, minV)),
+                        end = activeFrame.toWorld3D(Vec2(coordU, maxV)),
+                        color = col,
+                        baseAlpha = alpha,
+                        strokeWidth = stroke,
+                        isFloor = false,
+                        spec = sketchSpec,
+                        frame = activeFrame,
+                    )
+                }
+
+                // Infinite local V lines
+                for (j in sketchSpec.minVIdx..sketchSpec.maxVIdx) {
+                    val coordV = j * sketchSpec.minorStepUnits
+                    val isOriginLine = j == 0
+                    val isMajor = !isOriginLine && kotlin.math.abs(j) % sketchSpec.majorSubdivisions == 0
+                    val col = when {
+                        isOriginLine -> if (customFrame == null && sketchPlane == SketchPlane.YZ) AxisBlue else AxisRed
+                        else -> gridAccent
+                    }
+                    val alpha = when {
+                        isOriginLine -> 0.80f
+                        isMajor -> if (isDarkStudio) 0.34f else 0.32f
+                        else -> if (isDarkStudio) 0.14f else 0.13f
+                    }
+                    val stroke = when {
+                        isOriginLine -> 1.85f * d
+                        isMajor -> 1.2f * d
+                        else -> 0.85f * d
+                    }
+                    drawFadedWorldLine(
+                        start = activeFrame.toWorld3D(Vec2(minU, coordV)),
+                        end = activeFrame.toWorld3D(Vec2(maxU, coordV)),
+                        color = col,
+                        baseAlpha = alpha,
+                        strokeWidth = stroke,
+                        isFloor = false,
+                        spec = sketchSpec,
+                        frame = activeFrame,
+                    )
+                }
             }
 
-            // Internal minor & major 2D sketch grid lines along local U & V
-            for (idx in -stepsCount..stepsCount) {
-                val coord = idx * step
-                val isOriginLine = idx == 0
-                val isMajor = idx % 4 == 0
-                val uLineColor = when {
-                    isOriginLine -> AxisGreen.copy(alpha = 0.72f)
-                    isMajor -> gridAccent.copy(alpha = 0.30f)
-                    else -> gridAccent.copy(alpha = 0.12f)
-                }
-                val vLineColor = when {
-                    isOriginLine -> if (customFrame == null && sketchPlane == SketchPlane.YZ) AxisBlue.copy(alpha = 0.75f) else AxisRed.copy(alpha = 0.75f)
-                    isMajor -> gridAccent.copy(alpha = 0.30f)
-                    else -> gridAccent.copy(alpha = 0.12f)
-                }
-                val stroke = when {
-                    isOriginLine -> 1.8f * d
-                    isMajor -> 1.25f * d
-                    else -> 0.85f * d
-                }
-
-                val u0 = camera.project(activeFrame.toWorld3D(Vec2(coord, -clampedExtent)), w, h)
-                val u1 = camera.project(activeFrame.toWorld3D(Vec2(coord, clampedExtent)), w, h)
-                if (u0.visible && u1.visible) {
-                    drawLine(uLineColor, Offset(u0.x, u0.y), Offset(u1.x, u1.y), strokeWidth = stroke)
-                }
-
-                val v0 = camera.project(activeFrame.toWorld3D(Vec2(-clampedExtent, coord)), w, h)
-                val v1 = camera.project(activeFrame.toWorld3D(Vec2(clampedExtent, coord)), w, h)
-                if (v0.visible && v1.visible) {
-                    drawLine(vLineColor, Offset(v0.x, v0.y), Offset(v1.x, v1.y), strokeWidth = stroke)
-                }
+            // Crisp floating status badge inside the viewport when sketching or 2D ortho locked
+            val snapTag = InfiniteGridMath.formatSnapLabel(gridSnap, moveSnapMm).uppercase()
+            val badgeText = when {
+                orthoViewLocked && customFrame != null -> "2D ORTHO LOCK · ${customFrame.label.uppercase()} · $snapTag"
+                orthoViewLocked -> "2D ORTHO LOCK · ${sketchPlane.label.uppercase()} · $snapTag"
+                customFrame != null -> "FACE PLANE · ${customFrame.label.uppercase()} · $snapTag"
+                else -> "2D GRID · ${sketchPlane.label.uppercase()} · $snapTag"
             }
-
-            // Sketch plane grid corner label badge
-            if (corners[3].visible) {
-                val badgeText = if (customFrame != null) {
-                    "FACE PLANE · ${customFrame.label.uppercase()}"
-                } else {
-                    "2D GRID · ${sketchPlane.label.uppercase()}"
-                }
-                drawMeasureBadge(
-                    textMeasurer = textMeasurer,
-                    text = badgeText,
-                    center = Offset(corners[3].x + 68f * d, corners[3].y - 16f * d),
-                    accent = gridAccent,
-                    w = w,
-                    h = h,
-                    d = d,
-                )
-            }
+            val badgeCenter = Offset(w * 0.5f, h * 0.16f + 22f * d)
+            drawMeasureBadge(
+                textMeasurer = textMeasurer,
+                text = badgeText,
+                center = badgeCenter,
+                accent = gridAccent,
+                w = w,
+                h = h,
+                d = d,
+                isDarkStudio = isDarkStudio,
+            )
         }
     }
 
@@ -1170,6 +1892,7 @@ object CadViewportRenderer {
         curveControlPoints: List<Vec3>,
         dragStart: Vec3?,
         dragEnd: Vec3?,
+        isDarkStudio: Boolean,
         textMeasurer: TextMeasurer?,
     ) {
         val d = density.coerceAtLeast(1f)
@@ -1208,6 +1931,43 @@ object CadViewportRenderer {
                     )
                 }
             }
+            // Live drafting dimension callouts (mm lengths & corner turn °) while sketching on 2D grid
+            if (draftPoints.size >= 2 && textMeasurer != null) {
+                val activeFrame = customFrame ?: SketchPlaneFrame.fromSketchPlane(sketchPlane)
+                val callouts = SketchGridTools.buildDraftSegmentCallouts(draftPoints, activeFrame)
+                for (co in callouts) {
+                    val midSp = camera.project(co.midpoint3D, w, h)
+                    if (midSp.visible) {
+                        drawMeasureBadge(
+                            textMeasurer = textMeasurer,
+                            text = co.label,
+                            center = Offset(midSp.x, midSp.y - 12f * d),
+                            accent = ElectricCyan,
+                            w = w,
+                            h = h,
+                            d = d,
+                            isDarkStudio = isDarkStudio,
+                        )
+                    }
+                    val ang = co.angleDeg
+                    val angPt = co.angleAnchor3D
+                    if (ang != null && angPt != null) {
+                        val angSp = camera.project(angPt, w, h)
+                        if (angSp.visible) {
+                            drawMeasureBadge(
+                                textMeasurer = textMeasurer,
+                                text = String.format(Locale.US, "%.0f°", ang),
+                                center = Offset(angSp.x, angSp.y),
+                                accent = PrecisionAmber,
+                                w = w,
+                                h = h,
+                                d = d,
+                                isDarkStudio = isDarkStudio,
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         // 2. Active 3-Point Arc control guides
@@ -1241,6 +2001,7 @@ object CadViewportRenderer {
                     w = w,
                     h = h,
                     d = d,
+                    isDarkStudio = isDarkStudio,
                 )
             }
         }
@@ -1341,6 +2102,7 @@ object CadViewportRenderer {
                         w = w,
                         h = h,
                         d = d,
+                        isDarkStudio = isDarkStudio,
                     )
                 }
             }

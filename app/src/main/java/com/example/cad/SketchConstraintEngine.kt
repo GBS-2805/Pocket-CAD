@@ -114,6 +114,8 @@ object SketchConstraintSolver {
 
         repeat(steps) {
             for (c in obj.sketchConstraints) {
+                // Cross-sketch constraints referencing another object are solved in SketchGeometricConstraints
+                if (!c.partnerObjId.isNullOrBlank()) continue
                 val eA = ((c.edgeA % n) + n) % n
                 val eA2 = (eA + 1) % n
                 val a0 = working[eA]
@@ -130,6 +132,28 @@ object SketchConstraintSolver {
                         val uMid = (a0.u + a1.u) * 0.5f
                         working[eA] = Vec2(uMid, a0.v)
                         working[eA2] = Vec2(uMid, a1.v)
+                    }
+
+                    SketchConstraintKind.PARALLEL -> {
+                        val rawB = if (c.edgeB >= 0) c.edgeB else (eA + 2) % n
+                        val eB = ((rawB % n) + n) % n
+                        val eB2 = (eB + 1) % n
+                        if (eB != eA) {
+                            val dirB = working[eB2] - working[eB]
+                            val lenB = dirB.length()
+                            val dirA = working[eA2] - working[eA]
+                            val lenA = dirA.length()
+                            if (lenA > 1e-4f && lenB > 1e-4f) {
+                                val ub = Vec2(dirB.u / lenB, dirB.v / lenB)
+                                val dot = (dirA.u * ub.u + dirA.v * ub.v)
+                                val sign = if (dot >= 0f) 1f else -1f
+                                val targetDir = Vec2(ub.u * sign, ub.v * sign)
+                                val half = lenA * 0.5f
+                                val midA = Vec2((working[eA].u + working[eA2].u) * 0.5f, (working[eA].v + working[eA2].v) * 0.5f)
+                                working[eA] = lerpVec2(working[eA], Vec2(midA.u - targetDir.u * half, midA.v - targetDir.v * half), 0.55f)
+                                working[eA2] = lerpVec2(working[eA2], Vec2(midA.u + targetDir.u * half, midA.v + targetDir.v * half), 0.55f)
+                            }
+                        }
                     }
 
                     SketchConstraintKind.FIXED_LENGTH -> {

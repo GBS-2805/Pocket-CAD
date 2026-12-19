@@ -154,12 +154,12 @@ class SketchConstraintAndParametricTest {
         assertEquals(2, decoded.size)
 
         val dBool = decoded[0]
-        assertNotNull(dBool.parametricSpec)
-        assertEquals("feat_bool_1", dBool.parametricSpec!!.featureId)
-        assertEquals(FeatureOpKind.BOOLEAN, dBool.parametricSpec!!.opKind)
-        assertEquals("DIFFERENCE", dBool.parametricSpec!!.operationName)
-        assertEquals(2, dBool.parametricSpec!!.sourceOperands.size)
-        assertEquals("src_a", dBool.parametricSpec!!.sourceOperands[0].objId)
+        val dSpec = requireNotNull(dBool.parametricSpec)
+        assertEquals("feat_bool_1", dSpec.featureId)
+        assertEquals(FeatureOpKind.BOOLEAN, dSpec.opKind)
+        assertEquals("DIFFERENCE", dSpec.operationName)
+        assertEquals(2, dSpec.sourceOperands.size)
+        assertEquals("src_a", dSpec.sourceOperands[0].objId)
 
         val dSketch = decoded[1]
         assertEquals(2, dSketch.sketchConstraints.size)
