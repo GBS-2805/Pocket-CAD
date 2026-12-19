@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#E8E7E2">
+<title>Formia — Pocket CAD</title>
+<link rel="stylesheet" href="cad-app.css">
+</head>
+<body>
+<div class="app" id="phone" data-theme="paper">
+  <div class="viewport"></div>
+  <canvas id="view" aria-label="Infinite 3D canvas. Drag to orbit, scroll to zoom, tap a face to select."></canvas>
+  <div class="grain"></div>
+
+  <header class="top">
+    <button class="file-pill" id="fileBtn" data-act="pop" data-id="file" aria-haspopup="menu" aria-expanded="false" aria-label="File menu">
+      <span class="app-mark">F</span>
+      <span class="file-text"><strong>Bracket v4</strong><small id="fileMeta">REV 04 · 7 SOLIDS</small></span>
+      <span class="chev" data-icon="chev"></span>
+    </button>
+    <div class="top-tools">
+      <button class="icon-btn" id="undoBtn" data-act="undo" aria-label="Undo" disabled><span data-icon="undo"></span></button>
+      <button class="icon-btn" id="redoBtn" data-act="redo" aria-label="Redo" disabled><span data-icon="redo"></span></button>
+      <button class="icon-btn" id="appBtn" data-act="pop" data-id="work" aria-label="Workspace menu" aria-haspopup="menu" aria-expanded="false"><span data-icon="menu"></span></button>
+    </div>
+  </header>
+
+  <div class="hud" id="hud"></div>
+  <div class="palette" id="palette"></div>
+
+  <nav class="rail" id="rail" aria-label="Selection modes"></nav>
+  <nav class="tabs" id="tabs" aria-label="Workspace panels"></nav>
+
+  <div class="actions" id="actions"></div>
+  <button class="status" id="status" data-act="status" aria-label="Selection actions"></button>
+
+  <button class="view-dial" id="viewBtn" data-act="pop" data-id="view" aria-label="View options" aria-expanded="false">
+    <span class="dial-face"><svg id="compass" viewBox="-25 -25 50 50" aria-hidden="true"></svg></span>
+    <span class="dial-label" id="viewLabel">ISO</span>
+  </button>
+
+  <div class="flyout" id="flyout"></div>
+  <div class="popover" id="popover"></div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <div class="ctx-menu" id="ctxMenu" role="menu" aria-label="Selection menu"></div>
+  <div class="radial" id="radial" role="menu" aria-label="Quick actions"></div>
+</div>
+<script src="cad-app.js"></script>
+</body>
+</html>

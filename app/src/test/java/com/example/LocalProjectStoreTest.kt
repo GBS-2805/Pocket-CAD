@@ -8,14 +8,27 @@ import com.example.data.LocalDraftStore
 import com.example.data.MatcapPreset
 import com.example.data.ShadingMode
 import com.example.data.StarterScenes
+import com.example.viewmodel.CadEditorUiState
+import com.example.viewmodel.CadEditorViewModel
+import com.example.viewmodel.CloudSyncStatus
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -92,6 +105,138 @@ class LocalProjectStoreTest {
             assertEquals(1, store.observeProjects(userId).first().size)
         } finally {
             tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun localStore_reportsFailureWhenDraftCannotBeWritten() = runBlocking {
+        val tempDir = Files.createTempDirectory("formia_local_store_fail_test").toFile()
+        try {
+            // Point the drafts directory at a regular file so every draft write fails.
+            val notADirectory = File(tempDir, "blocked_drafts")
+            notADirectory.writeText("not a directory")
+            val draftStore = LocalDraftStore(notADirectory)
+            val store = LocalCadProjectStore(draftStore)
+            val userId = LocalCadProjectStore.LOCAL_USER_ID
+            val obj = CadObjectDescriptor(objId = "box_fail", name = "Box", kind = CadKind.BOX)
+            val draft = LocalCadDraft(
+                userId = userId,
+                projectId = "proj_fail",
+                name = "Fail",
+                shadingMode = ShadingMode.MATCAP,
+                matcapPreset = MatcapPreset.TITANIUM,
+                gridSnap = true,
+                orthographic = false,
+                baseCloudRevision = "rev_fail",
+                hasUnsyncedChanges = false,
+                savedAtMs = 1_700_000_000_000L,
+                objects = listOf(obj),
+            )
+
+            assertTrue("saveDraft must report a failed write", draftStore.saveDraft(draft).isFailure)
+            assertTrue(
+                "createProject must not report success after a failed draft write",
+                store.createProject(userId = userId, name = "Fail", objects = listOf(obj)).isFailure,
+            )
+            assertTrue(
+                "saveProjectScene must not report success after a failed draft write",
+                store.saveProjectScene(
+                    userId = userId,
+                    projectId = "proj_fail",
+                    name = "Fail",
+                    shadingMode = ShadingMode.MATCAP,
+                    matcapPreset = MatcapPreset.TITANIUM,
+                    gridSnap = true,
+                    orthographic = false,
+                    objects = listOf(obj),
+                ).isFailure,
+            )
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun editorViewModel_failedLocalDraftWriteShowsErrorAndNeverReportsSaved() = runBlocking {
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+        val tempDir = Files.createTempDirectory("formia_vm_draft_fail_test").toFile()
+        try {
+            val draftsDir = File(tempDir, "drafts")
+            val draftStore = LocalDraftStore(draftsDir)
+            val store = LocalCadProjectStore(draftStore)
+            val userId = LocalCadProjectStore.LOCAL_USER_ID
+            val projectId = store.createProject(
+                userId = userId,
+                name = "Draft Failure Test",
+                objects = listOf(CadObjectDescriptor(objId = "box_1", name = "Box", kind = CadKind.BOX)),
+            ).getOrThrow()
+
+            val updatesBeforeVm = draftStore.updates.value
+            val vm = CadEditorViewModel(
+                repository = store,
+                currentUserId = userId,
+                projectId = projectId,
+                localDraftStore = draftStore,
+            )
+            withTimeout(5_000L) {
+                while (vm.uiState.value.isLoading || draftStore.updates.value <= updatesBeforeVm) {
+                    delay(15L)
+                }
+            }
+            assertEquals(CloudSyncStatus.LOCAL_SAVED, vm.uiState.value.syncStatus)
+
+            // Break the drafts directory after load so every later draft write fails.
+            draftsDir.deleteRecursively()
+            draftsDir.writeText("not a directory")
+
+            val observedStates = CopyOnWriteArrayList<CadEditorUiState>()
+            val collectJob = launch(Dispatchers.Unconfined) {
+                vm.uiState.collect { observedStates.add(it) }
+            }
+            try {
+                // Drop the initial loaded state so only states from the save attempt are checked.
+                observedStates.clear()
+                vm.saveNow(showToast = true)
+                withTimeout(5_000L) {
+                    while (vm.uiState.value.syncStatus != CloudSyncStatus.ERROR) {
+                        delay(15L)
+                    }
+                }
+                // Let the background draft-write failures finish before the final assertions.
+                delay(200L)
+            } finally {
+                collectJob.cancel()
+            }
+
+            val finalState = vm.uiState.value
+            assertEquals(CloudSyncStatus.ERROR, finalState.syncStatus)
+            assertTrue(
+                "Expected the save attempt states to be observed, saw: ${observedStates.map { it.syncStatus }.distinct()}",
+                observedStates.any { it.syncStatus == CloudSyncStatus.ERROR },
+            )
+            val savedStatuses = setOf(CloudSyncStatus.LOCAL_SAVED, CloudSyncStatus.SYNCED)
+            assertTrue(
+                "Editor reported a saved status after a failed draft write: " +
+                    observedStates.map { it.syncStatus }.distinct(),
+                observedStates.none { it.syncStatus in savedStatuses },
+            )
+            assertTrue(
+                "Editor showed a saved toast after a failed draft write: " +
+                    observedStates.mapNotNull { it.toastMessage }.distinct(),
+                observedStates.none { state ->
+                    val toast = state.toastMessage ?: return@none false
+                    toast.contains("Saved locally", ignoreCase = true) ||
+                        toast.contains("Synced to cloud", ignoreCase = true)
+                },
+            )
+            assertTrue(
+                "Expected a save failure message, was: ${finalState.toastMessage}",
+                finalState.toastMessage?.contains("fail", ignoreCase = true) == true,
+            )
+        } finally {
+            tempDir.deleteRecursively()
+            Dispatchers.resetMain()
         }
     }
 

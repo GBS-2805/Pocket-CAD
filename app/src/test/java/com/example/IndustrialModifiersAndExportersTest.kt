@@ -18,6 +18,7 @@ import com.example.data.ShadingMode
 import com.example.viewmodel.CadEditorViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,6 +38,9 @@ import java.io.ByteArrayInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
 
 class IndustrialModifiersAndExportersTest {
@@ -421,6 +425,81 @@ class IndustrialModifiersAndExportersTest {
             assertEquals(3, vm.uiState.value.objects.size)
         } finally {
             tempDir.deleteRecursively()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun cadEditorViewModel_olderAsyncModifierCannotOverwriteNewerEdit() = runBlocking {
+        val mainDispatcher = UnconfinedTestDispatcher()
+        Dispatchers.setMain(mainDispatcher)
+        val computeExecutor = Executors.newSingleThreadExecutor()
+        val computeDispatcher = computeExecutor.asCoroutineDispatcher()
+        val computeStarted = CountDownLatch(1)
+        val releaseCompute = CountDownLatch(1)
+        computeExecutor.submit {
+            computeStarted.countDown()
+            releaseCompute.await(30, TimeUnit.SECONDS)
+        }
+        try {
+            assertTrue("Compute thread did not start", computeStarted.await(5, TimeUnit.SECONDS))
+            val initialBox = makeBoxDescriptor(id = "box_1", posX = 0f)
+            val repository = FakeCloudProjectStore(
+                initialProject = CadProject(
+                    id = "proj_stale_edit",
+                    userId = "user_1",
+                    name = "Stale Edit Test",
+                    shadingMode = ShadingMode.MATCAP.name,
+                    matcapPreset = MatcapPreset.TITANIUM.name,
+                    gridSnap = true,
+                    orthographic = false,
+                    sceneRevision = "rev_stale_1",
+                    chunkCount = 1,
+                ),
+                initialObjects = listOf(initialBox),
+            )
+            val vm = CadEditorViewModel(
+                repository = repository,
+                currentUserId = "user_1",
+                projectId = "proj_stale_edit",
+                computeDispatcher = computeDispatcher,
+            )
+            withTimeout(5_000L) {
+                while (vm.uiState.value.isLoading) delay(15L)
+            }
+            assertEquals("box_1", vm.uiState.value.primarySelected?.objId)
+
+            // Start an older async edit and keep it blocked in the compute step.
+            vm.applyMirrorModifier(axis = "YZ", planeOffsetMm = 0f, keepOriginal = false)
+            assertTrue("Expected mirror modifier to be running", vm.uiState.value.isBooleanRunning)
+
+            // Make a newer edit while the older modifier is still running.
+            vm.updateSelectedWithLivePreview(recordUndoNow = true) { it.copy(posX = 7.5f) }
+            assertEquals(7.5f, vm.uiState.value.primarySelected?.posX ?: Float.NaN, 1e-4f)
+
+            releaseCompute.countDown()
+            withTimeout(5_000L) {
+                while (
+                    vm.uiState.value.isBooleanRunning ||
+                    vm.uiState.value.toastMessage?.contains("kept newer edits", ignoreCase = true) != true
+                ) {
+                    delay(15L)
+                }
+            }
+
+            val finalState = vm.uiState.value
+            val finalObject = finalState.objects.single()
+            assertEquals("Older async edit replaced the newer object", "box_1", finalObject.objId)
+            assertEquals("Older async edit overwrote the newer position", 7.5f, finalObject.posX, 1e-4f)
+            assertTrue(
+                "Expected a stale-result notice, was: ${finalState.toastMessage}",
+                finalState.toastMessage?.contains("kept newer edits", ignoreCase = true) == true,
+            )
+        } finally {
+            releaseCompute.countDown()
+            computeDispatcher.close()
+            computeExecutor.shutdownNow()
             Dispatchers.resetMain()
         }
     }
