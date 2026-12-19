@@ -22,6 +22,11 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
       - name: Assemble Debug APK
         run: ./gradlew :app:assembleDebug
 
@@ -30,6 +35,20 @@ jobs:
 
       - name: Run Android Lint
         run: ./gradlew :app:lintDebug
+
+  manifold-kernel-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run Manifold JS/WASM Kernel Tests
+        run: node --test kernel.test.mjs
 
   firestore-rules-test:
     runs-on: ubuntu-latest

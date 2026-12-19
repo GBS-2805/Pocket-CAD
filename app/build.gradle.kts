@@ -95,6 +95,7 @@ tasks.withType<Test>().configureEach {
   dependsOn(syncRobolectricSdk)
   systemProperty("robolectric.offline", "true")
   systemProperty("robolectric.dependency.dir", robolectricSdkDir.get().asFile.absolutePath)
+  systemProperty("formia.kernelBridgeScript", rootProject.file("tools/manifold_kernel_bridge.mjs").absolutePath)
 }
 
 abstract class EnsureDebugKeystoreTask : org.gradle.api.DefaultTask() {
