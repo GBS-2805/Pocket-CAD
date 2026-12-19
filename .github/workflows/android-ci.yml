@@ -43,7 +43,7 @@ jobs:
           node-version: '22'
 
       - name: Install rules test dependencies
-        run: npm install
+        run: npm ci
 
       - name: Verify Java runtime for Firestore Emulator
         uses: actions/setup-java@v4
