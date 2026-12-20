@@ -7,6 +7,7 @@ import com.example.cad.CadMesh
 import com.example.cad.CadTriangle
 import com.example.cad.CadWeldedMesh
 import com.example.cad.Vec3
+import com.example.cad.WebViewKernelCapability
 import org.json.JSONObject
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -49,31 +50,28 @@ object ManifoldAndroidTestSupport {
             val webView = WebView(context.applicationContext)
             view = webView
             webView.settings.javaScriptEnabled = true
-            val script = """
-                (function() {
-                  try {
-                    if (typeof WebAssembly !== 'object' || typeof WebAssembly.instantiate !== 'function') return 'false';
-                    if (typeof BigInt !== 'function') return 'false';
-                    if (!WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]))) return 'false';
-                    try {
-                      var check = new Function('var o = {a: {b: 1}}; return o?.a?.b ?? 0;');
-                      return String(check() === 1);
-                    } catch (syntaxErr) {
-                      return 'false';
-                    }
-                  } catch (err) {
-                    return 'false';
-                  }
-                })()
-            """.trimIndent()
-            webView.evaluateJavascript(script) { value ->
+            webView.evaluateJavascript(WebViewKernelCapability.PROBE_JS) { value ->
                 result = value
                 latch.countDown()
             }
         }
         val completed = latch.await(10, TimeUnit.SECONDS)
         instrumentation.runOnMainSync { runCatching { view?.destroy() } }
-        return completed && result?.contains("true") == true
+        return completed && WebViewKernelCapability.supports(result)
+    }
+
+    /** Returns the installed WebView package version, or "unknown" on old APIs. */
+    fun webViewVersion(context: Context): String {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O) return "unknown"
+        val info = WebView.getCurrentWebViewPackage() ?: return "unknown"
+        return "${info.packageName}:${info.versionName}"
+    }
+
+    fun readAssetsText(path: String): String {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        return instrumentation.context.assets.open(path)
+            .bufferedReader()
+            .use { it.readText() }
     }
 
     fun waitForCondition(timeoutMs: Long, label: String, condition: () -> Boolean) {

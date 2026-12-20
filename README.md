@@ -62,7 +62,13 @@ Run the instrumented Android tests on an emulator or device. They load the real 
 ./gradlew :app:connectedDebugAndroidTest
 ```
 
-CI runs these tests on API 24 (32-bit x86 image), 28, 34, and 35 x86_64 Linux emulators, and also on the minified release variant (API 34 x86_64). Strict WebAssembly parity tests skip when the installed WebView lacks WebAssembly or the modern JavaScript syntax used by the kernel, such as on stock API 24/28 WebViews; the app-flow, fallback, and recovery tests still run there. GitHub-hosted arm64 runners cannot boot arm64 Android emulators, so ARM64 CPU coverage runs the real JS/WASM kernel and Node bridge natively on `ubuntu-24.04-arm`.
+The instrumented suite also covers Manifold differential fixtures (Node-bridge results and a Kotlin fallback check), WebView lifecycle/concurrency/memory behavior, and an offline-isolation contract that blocks external URLs, file/content URLs, and navigation while exposing only the three kernel bridge callbacks. Manifold WebView tests emit kernel timing and PSS metrics for trend reporting.
+
+CI runs these tests on API 24 (32-bit x86 image), 28, 34, 35, and 36 x86_64 Linux emulators, all pinned to `ubuntu-22.04`, and also on the minified release variant (API 34 x86_64). Every emulator job runs through `tools/run_emulator_tests.sh` (or `tools/run_old_android_modern_webview.sh`), which writes a heartbeat and on-exit diagnostics (`emulator-diagnostics/<name>/summary.txt` with device state, WebView version, meminfo, crash buffer, and logcat) that CI uploads on failure. Strict WebAssembly parity tests skip when the installed WebView lacks WebAssembly or the modern JavaScript syntax used by the kernel, such as on stock API 24/28 WebViews; the app-flow, fallback, and recovery tests still run there.
+
+A nightly/manual `android-olddevice-modern-webview` job boots an API 28 Play Store image, waits for Play Store to update the system WebView to Chromium 80+, and then runs the full strict debug suite against that updated old-Android WebView (`tools/run_old_android_modern_webview.sh`). It does not run on pull requests.
+
+GitHub-hosted arm64 runners cannot boot arm64 Android emulators, so ARM64 CPU coverage runs the real JS/WASM kernel and Node bridge natively on `ubuntu-24.04-arm`. A separate manual workflow, `.github/workflows/android-real-device.yml`, runs the full debug instrumentation suite on a real ARM64 Android phone through `tools/run_arm64_device_smoke.sh`. It requires a self-hosted Linux ARM64 runner with labels `self-hosted`, `linux`, `arm64`, `android-device` and an unlocked phone visible to `adb`.
 
 ### Android Release Build, Bundle, and Release Device Tests
 
@@ -72,12 +78,14 @@ Release builds enable R8 minification (`isMinifyEnabled`) and resource shrinking
 export KEYSTORE_PATH=/absolute/path/to/upload.keystore
 export STORE_PASSWORD=...
 export KEY_PASSWORD=...
-./gradlew :app:assembleRelease :app:bundleRelease :app:verifyKernelAssetsInReleaseApk :app:verifyKernelAssetsInReleaseAab
-./gradlew :app:testReleaseUnitTest -Pformia.testBuildType=release --tests 'com.example.ManifoldSharedFixturesTest' --tests 'com.example.ManifoldTransportRecoveryTest' --tests 'com.example.ManifoldRealShapesTest' --tests 'com.example.ManifoldBridgeAndOnboardingTest.hybridKernel_*'
+./gradlew :app:assembleRelease :app:bundleRelease :app:verifyKernelAssetsInReleaseApk :app:verifyKernelAssetsInReleaseAab :app:verifyProductionReleaseApk
+./gradlew :app:testReleaseUnitTest -Pformia.testBuildType=release --tests 'com.example.ManifoldSharedFixturesTest' --tests 'com.example.ManifoldTransportRecoveryTest' --tests 'com.example.ManifoldRealShapesTest' --tests 'com.example.ManifoldDifferentialTest' --tests 'com.example.ManifoldBridgeAndOnboardingTest.hybridKernel_*'
+./gradlew :app:assembleRelease :app:assembleReleaseAndroidTest -Pformia.testBuildType=release
+python3 tools/verify_release_test_refs.py --app app/build/outputs/apk/release/app-release.apk --test app/build/outputs/apk/androidTest/release/app-release-androidTest.apk --mapping app/build/outputs/mapping/release/mapping.txt
 ./gradlew :app:connectedReleaseAndroidTest -Pformia.testBuildType=release
 ```
 
-CI generates a temporary keystore on the runner for these release checks, including the release variant kernel tests and a release WebView device test. Debug-variant unit tests cover the full Robolectric Compose UI suite; the release job runs the kernel bridge tests on the R8-minified variant. `proguard-rules.pro` keeps the app entry points that instrumentation tests call by name. With `-Pformia.testBuildType=release`, `proguard-rules-instrumentation.pro` also keeps shared runtime libraries stable for the minified test APK. Never commit a keystore or password.
+CI generates a temporary keystore on the runner for these release checks, including the release variant kernel tests and a release WebView device test. Debug-variant unit tests cover the full Robolectric Compose UI suite; the release job runs the kernel bridge tests on the R8-minified variant. `proguard-rules.pro` keeps only the WebView/JavaScript bridge entry points in production release builds. Test-only app entry points and shared runtime keeps live in `proguard-rules-instrumentation.pro`, which is applied only when `-Pformia.testBuildType=release` is set. The test host activity lives in `src/debug/java`, is excluded from production release, and is removed from the production manifest by `src/release/AndroidManifest.xml`. `verifyProductionReleaseApk` checks that the production APK's DEX and manifest do not contain the test host. `verify_release_test_refs.py` parses both APKs' DEX files and fails if the release test APK references an in-scope class, method, or field missing from the minified app. Never commit a keystore or password.
 
 ### Android Debug Build
 
@@ -87,18 +95,27 @@ CI generates a temporary keystore on the runner for these release checks, includ
 
 ### CI Workflow, Nightly Runs, Drift Checks, and Metrics
 
-`.github/workflows/android-ci.yml` pins every GitHub Action to a full commit SHA and runs debug build/lint/unit tests, release build/bundle/signing checks, Node kernel tests on Node 22/24, an ARM64 kernel test, the Android WebView device matrix (API 24/28/34/35), the release WebView device test, and Firestore rules tests. A nightly schedule (`23 3 * * *` UTC) and manual dispatch run the same checks plus the toolchain drift job.
+`.github/workflows/android-ci.yml` pins every GitHub Action to a full commit SHA and runs debug build/lint/unit tests (plus CI tooling tests), release build/bundle/signing checks with production APK hygiene and R8 keep-rule validation, Node kernel tests on Node 22/24, an ARM64 kernel test, the Android WebView device matrix (API 24/28/34/35/36), the release WebView device test, and Firestore rules tests. A nightly schedule (`23 3 * * *` UTC) and manual dispatch run the same checks, the old-Android Play Store WebView job, and the toolchain drift and CI health metrics jobs.
 
-The drift job checks Manifold, active Node LTS lines, AGP, Kotlin, Gradle, Android SDK platforms, and action pinning. It reports drift in the job summary and opens (or reuses) a `[deps] Toolchain drift report` issue. Run it locally with:
+Device jobs append kernel timing and memory metrics to the job summary, save a per-device history file in the GitHub Actions cache (on non-PR runs), and upload the current `kernel-perf-<name>.json` artifact. Parse or inspect locally with:
 
 ```bash
-node tools/check_toolchain_updates.mjs --report drift-report.md --json drift-report.json
+node tools/kernel_perf.mjs collect --logcat-dir app/build/outputs/androidTest-results/connected --out kernel-perf.json
+node tools/kernel_perf.mjs append --history history.json --current kernel-perf.json --out history.json --summary summary.md
 ```
 
-Measure recent device-test pass rate and duration from the public GitHub Actions API:
+The drift job checks Manifold, active Node LTS lines, AGP, Kotlin, Gradle, Android SDK platforms, and action pinning. It also appends CI health/trend reports (`ci-metrics-matrix.md`, `ci-metrics-release.md`) to the job summary, including pass rate, per-job duration and rerun counts, and flake groups across recent runs. It reports drift in the job summary and opens (or reuses) a `[deps] Toolchain drift report` issue. Run the local checks and metrics tools with:
 
 ```bash
-node tools/ci_metrics.mjs --repo GBS-2805/Pocket-CAD --workflow android-ci.yml --job android-webview-matrix --limit 15
+node --test tools/ci_metrics.test.mjs tools/kernel_perf.test.mjs
+node tools/check_toolchain_updates.mjs --report drift-report.md --json drift-report.json
+node tools/ci_metrics.mjs --repo GBS-2805/Pocket-CAD --workflow android-ci.yml --job android-webview-matrix --limit 15 --markdown ci-metrics.md
+```
+
+Run the real-device smoke test locally on a USB-connected, unlocked ARM64 phone:
+
+```bash
+ANDROID_SERIAL=<serial> bash tools/run_arm64_device_smoke.sh
 ```
 
 ### Firestore Security Rules Tests (Node + Firebase Emulator)

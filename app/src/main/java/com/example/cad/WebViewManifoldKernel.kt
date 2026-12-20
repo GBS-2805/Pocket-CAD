@@ -617,6 +617,34 @@ object ManifoldRpcCodec {
     }
 }
 
+/**
+ * Capability probe shared by the WebView transport and device tests. Old emulator
+ * images can ship a WebView without WebAssembly or without the modern JavaScript
+ * syntax used by manifold.js.
+ */
+object WebViewKernelCapability {
+    val PROBE_JS: String = """
+        (function() {
+          try {
+            if (typeof WebAssembly !== 'object' || typeof WebAssembly.instantiate !== 'function') return 'false';
+            if (typeof BigInt !== 'function') return 'false';
+            if (!WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]))) return 'false';
+            try {
+              var check = new Function('var o = {a: {b: 1}}; return o?.a?.b ?? 0;');
+              return String(check() === 1);
+            } catch (syntaxErr) {
+              return 'false';
+            }
+          } catch (err) {
+            return 'false';
+          }
+        })()
+    """.trimIndent()
+
+    fun supports(evaluateJavascriptResult: String?): Boolean =
+        evaluateJavascriptResult?.contains("true") == true
+}
+
 interface ManifoldRpcTransport {
     val isAvailable: Boolean
     fun prewarm() {}
@@ -825,6 +853,8 @@ class WebViewManifoldTransport(
         context.applicationContext.assets.open("kernel/$fileName")
     },
     private val kernelInitTimeoutMs: Long = KERNEL_INIT_TIMEOUT_MS,
+    private val requireKernelCapability: Boolean = true,
+    private val onAvailabilityChanged: (() -> Unit)? = null,
 ) : ManifoldRpcTransport {
     private val appContext = context.applicationContext
     private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -891,6 +921,7 @@ class WebViewManifoldTransport(
         pendingResponses.values.forEach { it.complete(null) }
         pendingResponses.clear()
         mainScope.launch { teardownWebView() }
+        notifyAvailabilityChanged()
     }
 
     /**
@@ -903,11 +934,20 @@ class WebViewManifoldTransport(
         pendingResponses.values.forEach { it.complete(null) }
         pendingResponses.clear()
         mainScope.launch { teardownWebView() }
+        notifyAvailabilityChanged()
+    }
+
+    private fun notifyAvailabilityChanged() {
+        runCatching { onAvailabilityChanged?.invoke() }
     }
 
     internal fun simulateRendererCrashForTest() {
         failAndTearDown()
     }
+
+    internal fun serveAssetForTest(uri: Uri): WebResourceResponse = serveLocalAssetOrForbid(uri)
+
+    internal fun hasWebViewForTest(): Boolean = webView != null
 
     private fun teardownWebView() {
         val view = webView
@@ -964,11 +1004,39 @@ class WebViewManifoldTransport(
                 }
             }
             webView = view
-            view.loadUrl(ENTRY_URL)
+            if (requireKernelCapability) {
+                probeCapabilitiesAndLoad(view)
+            } else {
+                view.loadUrl(ENTRY_URL)
+            }
         }.onFailure { err ->
             Log.w(TAG, "WebView Manifold initialization unavailable; using Kotlin kernel fallback", err)
-            initFailed.set(true)
-            readyDeferred.complete(false)
+            failAndTearDown()
+        }
+    }
+
+    private fun probeCapabilitiesAndLoad(view: WebView) {
+        val settled = AtomicBoolean(false)
+        val timeout = Runnable {
+            if (settled.compareAndSet(false, true) && !disposed.get() && !initFailed.get()) {
+                Log.w(TAG, "WebView kernel capability probe timed out; using Kotlin fallback")
+                failAndTearDown()
+            }
+        }
+        view.postDelayed(timeout, KERNEL_CAPABILITY_PROBE_TIMEOUT_MS)
+        view.evaluateJavascript(WebViewKernelCapability.PROBE_JS) { raw ->
+            if (!settled.compareAndSet(false, true)) return@evaluateJavascript
+            view.removeCallbacks(timeout)
+            if (disposed.get() || initFailed.get()) return@evaluateJavascript
+            if (WebViewKernelCapability.supports(raw)) {
+                runCatching { view.loadUrl(ENTRY_URL) }.onFailure { err ->
+                    Log.w(TAG, "WebView Manifold load failed; using Kotlin kernel fallback", err)
+                    failAndTearDown()
+                }
+            } else {
+                Log.w(TAG, "Installed WebView lacks WebAssembly or modern JavaScript (result=$raw); using Kotlin fallback")
+                failAndTearDown()
+            }
         }
     }
 
@@ -1038,6 +1106,7 @@ class WebViewManifoldTransport(
         const val VIRTUAL_PREFIX = "/assets/kernel/"
         const val ENTRY_URL = "https://$VIRTUAL_HOST${VIRTUAL_PREFIX}bridge.html"
         const val KERNEL_INIT_TIMEOUT_MS = 10_000L
+        const val KERNEL_CAPABILITY_PROBE_TIMEOUT_MS = 4_000L
 
         val ALLOWED_ASSETS = mapOf(
             "bridge.html" to AssetSpec("text/html", "UTF-8"),
@@ -1049,6 +1118,13 @@ class WebViewManifoldTransport(
 }
 
 object WebViewManifoldKernel {
-    fun create(context: Context): HybridManifoldGeometryKernel =
-        HybridManifoldGeometryKernel(WebViewManifoldTransport(context))
+    fun create(
+        context: Context,
+        onAvailabilityChanged: (() -> Unit)? = null,
+    ): HybridManifoldGeometryKernel = HybridManifoldGeometryKernel(
+        WebViewManifoldTransport(
+            context = context,
+            onAvailabilityChanged = onAvailabilityChanged,
+        ),
+    )
 }

@@ -7,6 +7,7 @@ import com.example.cad.HybridManifoldGeometryKernel
 import com.example.cad.ManifoldRpcCodec
 import com.example.cad.ManifoldRpcTransport
 import com.example.cad.MeshBuilder
+import com.example.cad.WebViewKernelCapability
 import com.example.data.CadKind
 import com.example.data.CadObjectDescriptor
 import kotlinx.coroutines.Dispatchers
@@ -61,6 +62,18 @@ class ManifoldTransportRecoveryTest {
             booleanCalls++
             return CadObjectDescriptor(objId = resultId, name = resultName, kind = CadKind.CSG_RESULT)
         }
+    }
+
+    @Test
+    fun webViewCapabilityProbe_requiresTrueResultAndChecksModernSyntax() {
+        assertTrue(WebViewKernelCapability.supports("\"true\""))
+        assertFalse(WebViewKernelCapability.supports("\"false\""))
+        assertFalse(WebViewKernelCapability.supports(null))
+        assertFalse(WebViewKernelCapability.supports("null"))
+        val probe = WebViewKernelCapability.PROBE_JS
+        assertTrue("Probe must validate WebAssembly bytes", probe.contains("WebAssembly.validate"))
+        assertTrue("Probe must require BigInt", probe.contains("BigInt"))
+        assertTrue("Probe must parse optional chaining and nullish syntax", probe.contains("?.") && probe.contains("??"))
     }
 
     @Test

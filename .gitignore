@@ -19,3 +19,13 @@ debug.keystore
 .android-preview/
 *-debug.log
 node_modules/
+
+# Local/CI verification artifacts
+/emulator-diagnostics/
+/android-*.log
+/kernel-perf-*.json
+/kernel-perf-*.md
+/.kernel-perf-history.json
+/ci-metrics-*.md
+/release-*.log
+/tools/__pycache__/

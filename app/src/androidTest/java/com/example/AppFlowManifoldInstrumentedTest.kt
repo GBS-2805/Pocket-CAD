@@ -6,6 +6,7 @@ import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
@@ -226,6 +227,31 @@ class AppFlowManifoldInstrumentedTest {
                 composeRule.onAllNodesWithTag("frost_top_capsule").fetchSemanticsNodes().isNotEmpty()
             }
             composeRule.onNodeWithTag("scene_title_pill").assertIsDisplayed()
+            composeRule.onNodeWithTag("top_export_button").assertIsDisplayed()
+            composeRule.onNodeWithTag("hud_active_engine").assertIsDisplayed()
+        } finally {
+            scenario.close()
+        }
+    }
+
+    @Test(timeout = 120_000)
+    fun mainActivity_survivesBackgroundForegroundRoundTrip() {
+        val scenario = ActivityScenario.launch(MainActivity::class.java)
+        try {
+            composeRule.waitUntil(60_000) {
+                composeRule.onAllNodesWithTag("hud_active_engine").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("hud_active_engine").assertIsDisplayed()
+
+            scenario.moveToState(Lifecycle.State.CREATED)
+            Thread.sleep(500)
+            scenario.moveToState(Lifecycle.State.RESUMED)
+
+            composeRule.waitUntil(30_000) {
+                composeRule.onAllNodesWithTag("scene_title_pill").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("scene_title_pill").assertIsDisplayed()
+            composeRule.onNodeWithTag("hud_active_engine").assertIsDisplayed()
             composeRule.onNodeWithTag("top_export_button").assertIsDisplayed()
         } finally {
             scenario.close()

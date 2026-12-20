@@ -2,8 +2,10 @@ package com.example
 
 import android.app.ActivityManager
 import android.content.Context
+import android.os.Build
 import android.os.Process
 import android.os.SystemClock
+import android.util.Log
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -12,6 +14,7 @@ import com.example.cad.CadKernelMath
 import com.example.cad.CadMesh
 import com.example.cad.GeometryKernel
 import com.example.cad.HybridManifoldGeometryKernel
+import com.example.cad.KotlinDeterministicKernel
 import com.example.cad.MeshBuilder
 import com.example.cad.Vec3
 import com.example.cad.WebViewManifoldTransport
@@ -182,9 +185,75 @@ class WebViewManifoldKernelInstrumentedTest {
             val afterPssKb = activityManager.getProcessMemoryInfo(pidArray).firstOrNull()?.totalPss ?: 0
             val growthKb = afterPssKb - beforePssKb
             assertTrue("Process PSS grew by ${growthKb}KB (limit 256MB)", growthKb < 256 * 1024)
+            Log.i(
+                "FormiaKernelPerf",
+                "FORMIA_KERNEL_METRIC " + JSONObject()
+                    .put("test", "webViewLargeMeshUnion")
+                    .put("engine", "Manifold 3.5.5 WASM")
+                    .put("apiLevel", Build.VERSION.SDK_INT)
+                    .put("webViewVersion", ManifoldAndroidTestSupport.webViewVersion(context))
+                    .put("sourceTriangles", sphereMesh.triangles.size)
+                    .put("resultTriangles", rebuilt.triangles.size)
+                    .put("elapsedMs", elapsedMs)
+                    .put("pssGrowthKb", growthKb)
+                    .toString(),
+            )
+            Unit
         } finally {
             kernel.dispose()
         }
+    }
+
+    @Test
+    fun kotlinFallback_emitsPerformanceMetric() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val meshA = MeshBuilder.buildMesh(
+            CadObjectDescriptor(objId = "perf_a", name = "Perf A", kind = CadKind.BOX, width = 2f, height = 2f, depth = 2f),
+        )
+        val meshB = MeshBuilder.buildMesh(
+            CadObjectDescriptor(
+                objId = "perf_b",
+                name = "Perf B",
+                kind = CadKind.BOX,
+                width = 2f,
+                height = 2f,
+                depth = 2f,
+                posX = 1f,
+                posY = 1f,
+                posZ = 1f,
+            ),
+        )
+        runCatching {
+            KotlinDeterministicKernel.booleanOperation(meshA, meshB, BooleanOperation.UNION, "perf_warm", "Perf Warm", 0xFF22D3EEL)
+        }.getOrThrow()
+        val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val pidArray = intArrayOf(Process.myPid())
+        val beforePssKb = activityManager.getProcessMemoryInfo(pidArray).firstOrNull()?.totalPss ?: 0
+        val started = SystemClock.elapsedRealtime()
+        val result = KotlinDeterministicKernel.booleanOperation(
+            meshA, meshB, BooleanOperation.UNION, "perf_fallback", "Perf Fallback", 0xFF22D3EEL,
+        )
+        val elapsedMs = SystemClock.elapsedRealtime() - started
+        assertNotNull("Kotlin fallback must return a result", result)
+        val rebuilt = MeshBuilder.buildMesh(result!!)
+        assertTrue("Kotlin fallback result must be watertight", CadKernelMath.isWatertight(rebuilt))
+        assertEquals(15_000f, CadKernelMath.signedVolumeMm3(rebuilt), 30f)
+        val afterPssKb = activityManager.getProcessMemoryInfo(pidArray).firstOrNull()?.totalPss ?: 0
+        val growthKb = afterPssKb - beforePssKb
+        Log.i(
+            "FormiaKernelPerf",
+            "FORMIA_KERNEL_METRIC " + JSONObject()
+                .put("test", "kotlinFallbackUnion")
+                .put("engine", "Formia Deterministic Kernel")
+                .put("apiLevel", Build.VERSION.SDK_INT)
+                .put("webViewVersion", ManifoldAndroidTestSupport.webViewVersion(context))
+                .put("sourceTriangles", meshA.triangles.size + meshB.triangles.size)
+                .put("resultTriangles", rebuilt.triangles.size)
+                .put("elapsedMs", elapsedMs)
+                .put("pssGrowthKb", growthKb)
+                .toString(),
+        )
+        Unit
     }
 
     private class StrictWebViewFallbackKernel : GeometryKernel {

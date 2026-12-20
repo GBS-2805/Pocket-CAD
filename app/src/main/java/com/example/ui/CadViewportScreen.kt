@@ -161,6 +161,7 @@ fun CadViewportScreen(
     val context = LocalContext.current
     val palette = LocalFormiaPalette.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val activeEngineName by viewModel.activeEngineName.collectAsStateWithLifecycle()
     val currentState by rememberUpdatedState(uiState)
     val currentDensity by rememberUpdatedState(LocalDensity.current.density)
 
@@ -1104,6 +1105,7 @@ fun CadViewportScreen(
                         },
                         onToggleHeatmap = viewModel::toggleOverhangHeatmap,
                         onToggleProcessMode = viewModel::toggleMfgProcessMode,
+                        engineName = activeEngineName,
                     )
 
                     if (isWideScreen) {

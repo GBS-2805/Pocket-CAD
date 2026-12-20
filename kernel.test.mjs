@@ -16,6 +16,9 @@ const kernelDir = path.join(rootDir, 'app/src/main/assets/kernel');
 const fixture = JSON.parse(
   fs.readFileSync(path.join(rootDir, 'test-fixtures/manifold_kernel_fixtures.json'), 'utf8'),
 );
+const differentialFixture = JSON.parse(
+  fs.readFileSync(path.join(rootDir, 'test-fixtures/manifold_differential_fixtures.json'), 'utf8'),
+);
 const manifest = JSON.parse(
   fs.readFileSync(path.join(kernelDir, 'kernel-manifest.json'), 'utf8'),
 );
@@ -1173,4 +1176,35 @@ test('ensureManifoldKernel retries after a missing or corrupt wasm file is fixed
       fs.rmSync(dir, { recursive: true, force: true });
     }
   }
+});
+
+test('differential fixture matches Node kernel on rotated, coplanar, thin-shell, and invalid cases', TEST_TIMEOUT, async () => {
+  for (const testCase of differentialFixture.validCases) {
+    const { request, expected, name } = testCase;
+    const response = await executeKernelRequest(request);
+    assert.equal(response.id, request.id, `${name}: response id`);
+    assert.equal(response.ok, true, `${name}: ${response.error}`);
+    const mesh = inspectMesh(response.vertices, response.indices);
+    assert.equal(mesh.watertight, true, `${name}: mesh must be closed`);
+    assert.equal(mesh.degenerateTriangles, 0, `${name}: mesh must not contain degenerate triangles`);
+    assertClose(mesh.volume, expected.volumeUnits3, Math.max(1e-4, Math.abs(expected.volumeUnits3) * 1e-4), `${name} mesh volume`);
+    assertClose(response.volumeUnits3, expected.volumeUnits3, Math.max(1e-5, Math.abs(expected.volumeUnits3) * 1e-5), `${name} reported volume`);
+    assertClose(mesh.area, expected.areaUnits2, Math.max(1e-3, Math.abs(expected.areaUnits2) * 1e-4), `${name} mesh area`);
+    assertClose(response.areaUnits2, expected.areaUnits2, Math.max(1e-4, Math.abs(expected.areaUnits2) * 1e-5), `${name} reported area`);
+  }
+
+  for (const invalid of differentialFixture.invalidCases) {
+    const response = await executeKernelRequest(invalid.request);
+    assert.equal(response.id, invalid.request.id, `${invalid.name}: response id`);
+    assert.equal(response.ok, false, `${invalid.name}: must fail`);
+    assert.equal(typeof response.error, 'string');
+    assert.ok(
+      response.error.toLowerCase().includes(invalid.errorPattern.toLowerCase()),
+      `${invalid.name}: expected error containing ${JSON.stringify(invalid.errorPattern)}, got ${JSON.stringify(response.error)}`,
+    );
+  }
+
+  const recovery = differentialFixture.validCases[0];
+  const recovered = await executeKernelRequest(recovery.request);
+  assert.equal(recovered.ok, true, `recovery after invalid cases: ${recovered.error}`);
 });

@@ -47,6 +47,7 @@ fun ViewportManufacturabilityHud(
     onOpenReport: () -> Unit,
     onToggleHeatmap: () -> Unit,
     onToggleProcessMode: () -> Unit,
+    engineName: String = "Manifold 3.5.5 WASM (Offline WebView)",
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalFormiaPalette.current
@@ -57,6 +58,7 @@ fun ViewportManufacturabilityHud(
         null -> palette.inkMuted
     }
     val statusLabel = report?.shortBadge ?: "${processMode.label} --"
+    val engineLabel = if (engineName.contains("Manifold", ignoreCase = true)) "MANIFOLD" else "FALLBACK"
 
     FrostCapsulePill(
         cornerRadius = 999.dp,
@@ -164,6 +166,25 @@ fun ViewportManufacturabilityHud(
                     color = palette.inkPrimary,
                     maxLines = 1,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                )
+            }
+
+            // Active geometry kernel (Manifold WASM or Kotlin fallback)
+            Surface(
+                shape = CircleShape,
+                color = palette.glassWell,
+                border = BorderStroke(1.dp, palette.hairline),
+                modifier = Modifier.clip(CircleShape),
+            ) {
+                Text(
+                    text = engineLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    fontWeight = FontWeight.Bold,
+                    color = palette.inkPrimary,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                        .testTag("hud_active_engine"),
                 )
             }
         }

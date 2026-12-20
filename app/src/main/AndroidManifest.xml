@@ -23,7 +23,7 @@
             </intent-filter>
         </activity>
 
-        <!-- In-app host used by instrumentation tests to render the editor with a test-owned ViewModel. -->
+        <!-- Test-only host; removed from production release by src/release/AndroidManifest.xml. -->
         <activity
             android:name=".AppFlowTestHostActivity"
             android:exported="false" />

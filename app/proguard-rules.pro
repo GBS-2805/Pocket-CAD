@@ -13,39 +13,8 @@
     @android.webkit.JavascriptInterface <methods>;
 }
 
-# Instrumentation tests run against the minified release build and reference
-# these app entry points directly by JVM name. Keep the tested API stable.
--keep class com.example.AppFlowTestHostActivity { *; }
--keep class com.example.AppFlowTestHostActivity$* { *; }
--keep class com.example.cad.BooleanOperation { *; }
--keep class com.example.cad.CadKernelMath { *; }
--keep class com.example.cad.CadMesh { *; }
--keep class com.example.cad.CadTriangle { *; }
--keep class com.example.cad.CadWeldedMesh { *; }
--keep class com.example.cad.ExportFormat { *; }
--keep class com.example.cad.GeometryKernel { *; }
--keep class com.example.cad.HybridManifoldGeometryKernel { *; }
--keep class com.example.cad.KotlinDeterministicKernel { *; }
--keep class com.example.cad.ManifoldRpcCodec { *; }
--keep class com.example.cad.ManifoldRpcResponse { *; }
--keep class com.example.cad.MeshBuilder { *; }
--keep class com.example.cad.Vec3 { *; }
--keep class com.example.cad.WebViewManifoldTransport { *; }
--keep class com.example.data.CadKind { *; }
--keep class com.example.data.LocalCadDraft { *; }
--keep class com.example.data.LocalCadDraft$* { *; }
--keep class com.example.data.CadProjectStore { *; }
--keep class com.example.data.CadProjectStore$* { *; }
--keep class com.example.data.CadObjectDescriptor { *; }
--keep class com.example.data.LocalCadProjectStore { *; }
--keep class com.example.data.LocalDraftStore { *; }
--keep class com.example.ui.CadViewportScreenKt { *; }
--keep class com.example.ui.theme.ThemeKt { *; }
--keep class com.example.viewmodel.CadEditorUiState { *; }
--keep class com.example.viewmodel.CadEditorViewModel { *; }
--keep class com.example.viewmodel.CadEditorViewModel$* { *; }
--keep class com.example.viewmodel.CloudSyncStatus { *; }
--keep class com.example.viewmodel.ProjectsViewModel { *; }
+# Test-only keep rules live in proguard-rules-instrumentation.pro and are applied
+# only when -Pformia.testBuildType=release runs release instrumentation tests.
 
 # Uncomment this to preserve the line number information for
 # debugging stack traces.

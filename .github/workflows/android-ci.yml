@@ -48,6 +48,11 @@ jobs:
       - name: Run Android Lint
         run: ./gradlew :app:lintDebug --console=plain
 
+      - name: Run CI Tooling Tests
+        run: |
+          python3 -m py_compile tools/report_test_failures.py tools/verify_release_test_refs.py
+          node --test tools/ci_metrics.test.mjs tools/kernel_perf.test.mjs
+
       - name: Upload Android Test Reports
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -98,7 +103,18 @@ jobs:
         run: >-
           ./gradlew :app:assembleRelease :app:bundleRelease
           :app:verifyKernelAssetsInReleaseApk :app:verifyKernelAssetsInReleaseAab
+          :app:verifyProductionReleaseApk
           --console=plain
+
+      - name: Build Release Test APK and Verify Keep Rules
+        run: |
+          set -o pipefail
+          ./gradlew :app:assembleRelease :app:assembleReleaseAndroidTest -Pformia.testBuildType=release \
+            --console=plain 2>&1 | tee release-test-apk-build.log
+          python3 tools/verify_release_test_refs.py \
+            --app app/build/outputs/apk/release/app-release.apk \
+            --test app/build/outputs/apk/androidTest/release/app-release-androidTest.apk \
+            --mapping app/build/outputs/mapping/release/mapping.txt
 
       - name: Run Release Kernel Unit Tests
         run: |
@@ -107,12 +123,13 @@ jobs:
             --tests 'com.example.ManifoldSharedFixturesTest' \
             --tests 'com.example.ManifoldTransportRecoveryTest' \
             --tests 'com.example.ManifoldRealShapesTest' \
+            --tests 'com.example.ManifoldDifferentialTest' \
             --tests 'com.example.ManifoldBridgeAndOnboardingTest.hybridKernel_*' \
             --console=plain 2>&1 | tee release-kernel-tests.log
 
       - name: Report Release Kernel Test Failures
         if: failure()
-        run: python3 tools/report_test_failures.py release-kernel-tests.log
+        run: python3 tools/report_test_failures.py release-kernel-tests.log release-test-apk-build.log
 
       - name: Upload Release Reports
         if: failure()
@@ -123,6 +140,8 @@ jobs:
             app/build/reports/tests
             app/build/test-results
             app/build/outputs/mapping/release
+            release-kernel-tests.log
+            release-test-apk-build.log
           if-no-files-found: ignore
 
   manifold-kernel-test:
@@ -172,20 +191,26 @@ jobs:
             target: google_apis
             profile: pixel_2
           - name: api28-x86_64
-            os: ubuntu-latest
+            os: ubuntu-22.04
             api-level: 28
             arch: x86_64
             target: google_apis
             profile: pixel_3a
           - name: api34-x86_64
-            os: ubuntu-latest
+            os: ubuntu-22.04
             api-level: 34
             arch: x86_64
             target: google_apis
             profile: pixel_6
           - name: api35-x86_64
-            os: ubuntu-latest
+            os: ubuntu-22.04
             api-level: 35
+            arch: x86_64
+            target: google_apis
+            profile: pixel_6
+          - name: api36-x86_64
+            os: ubuntu-22.04
+            api-level: 36
             arch: x86_64
             target: google_apis
             profile: pixel_6
@@ -229,11 +254,51 @@ jobs:
           disable-spellchecker: true
           emulator-boot-timeout: 900
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot
-          script: bash -c 'set -o pipefail; ./gradlew :app:connectedDebugAndroidTest --console=plain 2>&1 | tee android-webview-test-${{ matrix.name }}.log'
+          script: bash tools/run_emulator_tests.sh debug '${{ matrix.name }}' 'android-webview-test-${{ matrix.name }}.log'
+
+      - name: Restore Kernel Performance History
+        if: success()
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .kernel-perf-history.json
+          key: kernel-perf-history-${{ matrix.name }}-${{ github.run_id }}
+          restore-keys: kernel-perf-history-${{ matrix.name }}-
+
+      - name: Collect Kernel Metrics
+        if: success()
+        run: node tools/kernel_perf.mjs collect --logcat-dir app/build/outputs/androidTest-results/connected --out kernel-perf-${{ matrix.name }}.json
+
+      - name: Report Kernel Performance Trend
+        if: success()
+        run: >-
+          node tools/kernel_perf.mjs append
+          --history .kernel-perf-history.json
+          --current kernel-perf-${{ matrix.name }}.json
+          --out .kernel-perf-history.json
+          --summary kernel-perf-summary-${{ matrix.name }}.md
+
+      - name: Append Kernel Performance Summary
+        if: success()
+        run: cat kernel-perf-summary-${{ matrix.name }}.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Save Kernel Performance History
+        if: success() && github.event_name != 'pull_request'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .kernel-perf-history.json
+          key: kernel-perf-history-${{ matrix.name }}-${{ github.run_id }}
+
+      - name: Upload Kernel Performance Metrics
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: kernel-perf-${{ matrix.name }}
+          path: kernel-perf-${{ matrix.name }}.json
+          if-no-files-found: warning
 
       - name: Report AndroidTest Failures
         if: failure()
-        run: python3 tools/report_test_failures.py 'android-webview-test-${{ matrix.name }}.log'
+        run: python3 tools/report_test_failures.py 'android-webview-test-${{ matrix.name }}.log' 'emulator-diagnostics/${{ matrix.name }}/summary.txt'
 
       - name: Upload Android Test Reports
         if: failure()
@@ -245,6 +310,72 @@ jobs:
             app/build/outputs/androidTest-results
             app/build/outputs/logcat
             android-webview-test-${{ matrix.name }}.log
+            emulator-diagnostics/${{ matrix.name }}
+          if-no-files-found: ignore
+
+  android-olddevice-modern-webview:
+    # Nightly/manual only: API 28 Play Store image must update its system WebView to
+    # Chromium 80+ before the full strict WebView suite runs against the real kernel.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    name: android-olddevice-modern-webview (api28-playstore)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 50
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1 # v4.4.4
+
+      - name: Set up Node 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+
+      - name: Run API 28 Modern WebView Tests
+        timeout-minutes: 20
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 28
+          target: google_apis_playstore
+          arch: x86_64
+          profile: pixel_3a
+          cores: 4
+          ram-size: 4096M
+          heap-size: 512M
+          disable-animations: true
+          disable-spellchecker: true
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot
+          script: bash tools/run_old_android_modern_webview.sh
+
+      - name: Report AndroidTest Failures
+        if: failure()
+        run: python3 tools/report_test_failures.py android-olddevice-modern-webview.log emulator-diagnostics/olddevice-api28/summary.txt
+
+      - name: Upload Old Android WebView Reports
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: android-olddevice-modern-webview-reports
+          path: |
+            app/build/reports/androidTests
+            app/build/outputs/androidTest-results
+            app/build/outputs/logcat
+            android-olddevice-modern-webview.log
+            emulator-diagnostics/olddevice-api28
           if-no-files-found: ignore
 
   arm64-kernel-test:
@@ -291,7 +422,7 @@ jobs:
 
   android-release-webview-test:
     name: android-release-webview-test (api34-x86_64)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     timeout-minutes: 50
     steps:
       - name: Checkout repository
@@ -345,11 +476,51 @@ jobs:
           disable-spellchecker: true
           emulator-boot-timeout: 900
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot
-          script: bash -c 'set -o pipefail; ./gradlew :app:connectedReleaseAndroidTest -Pformia.testBuildType=release --console=plain 2>&1 | tee android-release-webview-test.log'
+          script: bash tools/run_emulator_tests.sh release release-api34 android-release-webview-test.log
+
+      - name: Restore Release Kernel Performance History
+        if: success()
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .kernel-perf-history.json
+          key: kernel-perf-history-release-api34-${{ github.run_id }}
+          restore-keys: kernel-perf-history-release-api34-
+
+      - name: Collect Release Kernel Metrics
+        if: success()
+        run: node tools/kernel_perf.mjs collect --logcat-dir app/build/outputs/androidTest-results/connected --out kernel-perf-release-api34.json
+
+      - name: Report Release Kernel Performance Trend
+        if: success()
+        run: >-
+          node tools/kernel_perf.mjs append
+          --history .kernel-perf-history.json
+          --current kernel-perf-release-api34.json
+          --out .kernel-perf-history.json
+          --summary kernel-perf-summary-release-api34.md
+
+      - name: Append Release Kernel Performance Summary
+        if: success()
+        run: cat kernel-perf-summary-release-api34.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Save Release Kernel Performance History
+        if: success() && github.event_name != 'pull_request'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .kernel-perf-history.json
+          key: kernel-perf-history-release-api34-${{ github.run_id }}
+
+      - name: Upload Release Kernel Performance Metrics
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: kernel-perf-release-api34
+          path: kernel-perf-release-api34.json
+          if-no-files-found: warning
 
       - name: Report AndroidTest Failures
         if: failure()
-        run: python3 tools/report_test_failures.py android-release-webview-test.log
+        run: python3 tools/report_test_failures.py android-release-webview-test.log emulator-diagnostics/release-api34/summary.txt
 
       - name: Upload Android Release Test Reports
         if: failure()
@@ -362,6 +533,8 @@ jobs:
             app/build/outputs/logcat
             android-release-webview-test.log
             release-kernel-tests.log
+            release-test-apk-build.log
+            emulator-diagnostics/release-api34
           if-no-files-found: ignore
 
   firestore-rules-test:
@@ -405,6 +578,7 @@ jobs:
     permissions:
       contents: read
       issues: write
+      actions: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -413,6 +587,16 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
+
+      - name: Report CI Health Metrics
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          node tools/ci_metrics.mjs --repo "${{ github.repository }}" --workflow android-ci.yml --job android-webview-matrix --limit 15 --markdown ci-metrics-matrix.md
+          cat ci-metrics-matrix.md >> "$GITHUB_STEP_SUMMARY"
+          node tools/ci_metrics.mjs --repo "${{ github.repository }}" --workflow android-ci.yml --job android-release-webview-test --limit 15 --markdown ci-metrics-release.md
+          cat ci-metrics-release.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Check Upstream Manifold, Node, and Android Toolchains
         run: node tools/check_toolchain_updates.mjs --report drift-report.md --json drift-report.json
@@ -442,4 +626,6 @@ jobs:
           path: |
             drift-report.md
             drift-report.json
+            ci-metrics-matrix.md
+            ci-metrics-release.md
           if-no-files-found: ignore

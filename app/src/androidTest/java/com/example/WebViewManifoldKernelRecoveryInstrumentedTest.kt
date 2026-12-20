@@ -276,4 +276,35 @@ class WebViewManifoldKernelRecoveryInstrumentedTest {
             kernel.dispose()
         }
     }
+
+    @Test
+    fun legacyWebView_failsCapabilityProbeQuicklyAndUsesFallback() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assumeTrue(
+            "Only exercises WebViews without WebAssembly or modern JavaScript",
+            !ManifoldAndroidTestSupport.webViewSupportsWebAssembly(context),
+        )
+        val transport = WebViewManifoldTransport(context)
+        val fallback = CountingFallbackKernel()
+        val kernel = HybridManifoldGeometryKernel(transport, fallback = fallback, rpcTimeoutMs = 2_000L)
+        try {
+            val started = SystemClock.elapsedRealtime()
+            assertValidUnion(union(kernel, "legacy_probe_first"), "first call on legacy WebView")
+            val elapsed = SystemClock.elapsedRealtime() - started
+            assertEquals("Legacy WebView must route through fallback", 1, fallback.booleanCalls)
+            assertFalse(
+                "Capability probe must disable unsupported WebView transport",
+                transport.isAvailable,
+            )
+            assertTrue(
+                "Legacy WebView capability fallback took ${elapsed}ms (must avoid the 10s kernel init timeout)",
+                elapsed < 6_000L,
+            )
+
+            assertValidUnion(union(kernel, "legacy_probe_second"), "second call on legacy WebView")
+            assertEquals("Next call must stay on fallback", 2, fallback.booleanCalls)
+        } finally {
+            kernel.dispose()
+        }
+    }
 }

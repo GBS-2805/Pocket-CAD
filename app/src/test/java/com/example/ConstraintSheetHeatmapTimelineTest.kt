@@ -1,6 +1,7 @@
 package com.example
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -217,6 +218,7 @@ class ConstraintSheetHeatmapTimelineTest {
                     onOpenReport = { reportClicked = true },
                     onToggleHeatmap = { heatmapClicked = true },
                     onToggleProcessMode = { modeClicked = true },
+                    engineName = "Formia Deterministic Kernel (Fallback)",
                 )
             }
         }
@@ -225,6 +227,7 @@ class ConstraintSheetHeatmapTimelineTest {
         composeRule.onNodeWithTag("hud_watertight_pill").assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("hud_overhang_heatmap_toggle").assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("hud_process_mode_toggle").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("hud_active_engine").assertIsDisplayed().assertTextEquals("FALLBACK")
 
         assertTrue(reportClicked)
         assertTrue(heatmapClicked)
