@@ -162,10 +162,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: api24-x86_64
-            os: ubuntu-latest
+          # The 32-bit API 24 image boots reliably with the current emulator;
+          # the API 24 x86_64 image can hang at boot. Ubuntu 22.04 avoids the
+          # boot-offline issue seen on 24.04 runners.
+          - name: api24-x86
+            os: ubuntu-22.04
             api-level: 24
-            arch: x86_64
+            arch: x86
             target: google_apis
             profile: pixel_2
           - name: api28-x86_64
@@ -212,6 +215,7 @@ jobs:
           node-version: '22'
 
       - name: Run Android WebView Kernel Tests
+        timeout-minutes: 20
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: ${{ matrix.api-level }}
@@ -327,6 +331,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Run Android Release WebView Kernel Tests
+        timeout-minutes: 20
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: 34

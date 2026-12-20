@@ -35,9 +35,10 @@ object ManifoldAndroidTestSupport {
     }
 
     /**
-     * Feature-detects WebAssembly in the installed WebView. Old emulator images (API 24)
-     * can ship a WebView older than WebAssembly support; those runs still exercise the
-     * Kotlin fallback and all app-flow tests while strict WASM tests are skipped.
+     * Feature-detects the WebView capabilities the bundled kernel needs. Old emulator
+     * images (API 24/28) can ship a WebView without WebAssembly or without the modern
+     * JavaScript syntax used by manifold.js; those runs still exercise the Kotlin fallback,
+     * recovery paths, and app-flow tests while strict real-kernel tests are skipped.
      */
     fun webViewSupportsWebAssembly(context: Context): Boolean {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -48,14 +49,31 @@ object ManifoldAndroidTestSupport {
             val webView = WebView(context.applicationContext)
             view = webView
             webView.settings.javaScriptEnabled = true
-            webView.evaluateJavascript("typeof WebAssembly") { value ->
+            val script = """
+                (function() {
+                  try {
+                    if (typeof WebAssembly !== 'object' || typeof WebAssembly.instantiate !== 'function') return 'false';
+                    if (typeof BigInt !== 'function') return 'false';
+                    if (!WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]))) return 'false';
+                    try {
+                      var check = new Function('var o = {a: {b: 1}}; return o?.a?.b ?? 0;');
+                      return String(check() === 1);
+                    } catch (syntaxErr) {
+                      return 'false';
+                    }
+                  } catch (err) {
+                    return 'false';
+                  }
+                })()
+            """.trimIndent()
+            webView.evaluateJavascript(script) { value ->
                 result = value
                 latch.countDown()
             }
         }
         val completed = latch.await(10, TimeUnit.SECONDS)
         instrumentation.runOnMainSync { runCatching { view?.destroy() } }
-        return completed && (result?.contains("function") == true || result?.contains("object") == true)
+        return completed && result?.contains("true") == true
     }
 
     fun waitForCondition(timeoutMs: Long, label: String, condition: () -> Boolean) {

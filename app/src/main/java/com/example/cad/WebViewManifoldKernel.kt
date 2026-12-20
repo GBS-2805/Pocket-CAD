@@ -856,7 +856,12 @@ class WebViewManifoldTransport(
             }
             val ready = withTimeoutOrNull(kernelInitTimeoutMs.coerceAtLeast(1L)) {
                 readyDeferred.await()
-            } ?: false
+            }
+            if (ready == null) {
+                Log.w(TAG, "WebView kernel init timed out; using Kotlin fallback")
+                failAndTearDown()
+                return@withLock null
+            }
             if (!ready || !isAvailable) return@withLock null
 
             val responseDeferred = CompletableDeferred<String?>()

@@ -62,7 +62,7 @@ Run the instrumented Android tests on an emulator or device. They load the real 
 ./gradlew :app:connectedDebugAndroidTest
 ```
 
-CI runs these tests on API 24, 28, 34, and 35 x86_64 Linux emulators, and also on the minified release variant (API 34 x86_64). Strict WebAssembly parity tests skip on API 24 if its WebView has no WebAssembly support; the app-flow, fallback, and recovery tests still run there. GitHub-hosted arm64 runners cannot boot arm64 Android emulators, so ARM64 CPU coverage runs the real JS/WASM kernel and Node bridge natively on `ubuntu-24.04-arm`.
+CI runs these tests on API 24 (32-bit x86 image), 28, 34, and 35 x86_64 Linux emulators, and also on the minified release variant (API 34 x86_64). Strict WebAssembly parity tests skip when the installed WebView lacks WebAssembly or the modern JavaScript syntax used by the kernel, such as on stock API 24/28 WebViews; the app-flow, fallback, and recovery tests still run there. GitHub-hosted arm64 runners cannot boot arm64 Android emulators, so ARM64 CPU coverage runs the real JS/WASM kernel and Node bridge natively on `ubuntu-24.04-arm`.
 
 ### Android Release Build, Bundle, and Release Device Tests
 
