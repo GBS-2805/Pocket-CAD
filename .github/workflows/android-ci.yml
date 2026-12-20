@@ -314,10 +314,12 @@ jobs:
           if-no-files-found: ignore
 
   android-olddevice-modern-webview:
-    # Nightly/manual only: API 28 Play Store image must update its system WebView to
-    # Chromium 80+ before the full strict WebView suite runs against the real kernel.
+    # Nightly/manual only: a fresh API 28 Play Store emulator has no Google account, so
+    # Play Store does not finish updating its stock Chromium 69 WebView in a bounded time.
+    # The script installs a pinned Google-signed legacy WebView APK (Chromium 122) on the
+    # 32-bit x86 image, selects it as the provider, verifies it, and runs the strict suite.
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    name: android-olddevice-modern-webview (api28-playstore)
+    name: android-olddevice-modern-webview (api28-x86-playstore)
     runs-on: ubuntu-22.04
     timeout-minutes: 50
     steps:
@@ -350,7 +352,7 @@ jobs:
         with:
           api-level: 28
           target: google_apis_playstore
-          arch: x86_64
+          arch: x86
           profile: pixel_3a
           cores: 4
           ram-size: 4096M
