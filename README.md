@@ -46,6 +46,8 @@ node --expose-gc --test --test-timeout=60000 kernel.test.mjs
 
 The Node and JVM suites read shared test meshes and expected values from `test-fixtures/manifold_kernel_fixtures.json`. Tests also verify the pinned Manifold 3.5.5 version and SHA-256 file hashes in `app/src/main/assets/kernel/kernel-manifest.json`. CI runs this suite on Node 22 and Node 24.
 
+The Node suite also runs seeded randomized mesh invariant tests (boolean inclusion-exclusion, closed hulls/shells/splits, finite positive volume, no degenerate triangles) and a large 16k-triangle UV-sphere union test with time and memory limits, both directly and through the Node bridge.
+
 ### Kernel APK and Android WebView Tests
 
 Check that the debug APK contains every bundled kernel file:
@@ -54,16 +56,49 @@ Check that the debug APK contains every bundled kernel file:
 ./gradlew :app:assembleDebug :app:verifyKernelAssetsInDebugApk
 ```
 
-Run the instrumented WebView test on an emulator or device. It loads the real kernel in WebView and runs a boolean operation with fallback disabled:
+Run the instrumented Android tests on an emulator or device. They load the real kernel in WebView with fallback disabled, check Node/JVM/WebView result parity against the shared fixtures, exercise missing/corrupt/silent-bridge and renderer-crash recovery, drive the full editor boolean/save/export flow, and run a large-mesh timing/memory test:
 
 ```bash
 ./gradlew :app:connectedDebugAndroidTest
 ```
 
+CI runs these tests on API 24, 28, 34, and 35 x86_64 Linux emulators, and also on the minified release variant (API 34 x86_64). Strict WebAssembly parity tests skip on API 24 if its WebView has no WebAssembly support; the app-flow, fallback, and recovery tests still run there. GitHub-hosted arm64 runners cannot boot arm64 Android emulators, so ARM64 CPU coverage runs the real JS/WASM kernel and Node bridge natively on `ubuntu-24.04-arm`.
+
+### Android Release Build, Bundle, and Release Device Tests
+
+Release builds enable R8 minification (`isMinifyEnabled`) and resource shrinking (`isShrinkResources`). They require a release keystore supplied only through environment variables (`KEYSTORE_PATH`, `STORE_PASSWORD`, `KEY_PASSWORD`; alias `upload`):
+
+```bash
+export KEYSTORE_PATH=/absolute/path/to/upload.keystore
+export STORE_PASSWORD=...
+export KEY_PASSWORD=...
+./gradlew :app:assembleRelease :app:bundleRelease :app:verifyKernelAssetsInReleaseApk :app:verifyKernelAssetsInReleaseAab
+./gradlew :app:testReleaseUnitTest --tests 'com.example.ManifoldSharedFixturesTest' --tests 'com.example.ManifoldTransportRecoveryTest' --tests 'com.example.ManifoldRealShapesTest' --tests 'com.example.ManifoldBridgeAndOnboardingTest.hybridKernel_*'
+./gradlew :app:connectedReleaseAndroidTest -Pformia.testBuildType=release
+```
+
+CI generates a temporary keystore on the runner for these release checks, including the release variant kernel tests and a release WebView device test. Debug-variant unit tests cover the full Robolectric Compose UI suite; the release job runs the kernel bridge tests on the R8-minified variant. Release keep rules preserve the app entry points that instrumentation tests call by name. Never commit a keystore or password.
+
 ### Android Debug Build
 
 ```bash
 ./gradlew :app:assembleDebug
+```
+
+### CI Workflow, Nightly Runs, Drift Checks, and Metrics
+
+`.github/workflows/android-ci.yml` pins every GitHub Action to a full commit SHA and runs debug build/lint/unit tests, release build/bundle/signing checks, Node kernel tests on Node 22/24, an ARM64 kernel test, the Android WebView device matrix (API 24/28/34/35), the release WebView device test, and Firestore rules tests. A nightly schedule (`23 3 * * *` UTC) and manual dispatch run the same checks plus the toolchain drift job.
+
+The drift job checks Manifold, active Node LTS lines, AGP, Kotlin, Gradle, Android SDK platforms, and action pinning. It reports drift in the job summary and opens (or reuses) a `[deps] Toolchain drift report` issue. Run it locally with:
+
+```bash
+node tools/check_toolchain_updates.mjs --report drift-report.md --json drift-report.json
+```
+
+Measure recent device-test pass rate and duration from the public GitHub Actions API:
+
+```bash
+node tools/ci_metrics.mjs --repo GBS-2805/Pocket-CAD --workflow android-ci.yml --job android-webview-matrix --limit 15
 ```
 
 ### Firestore Security Rules Tests (Node + Firebase Emulator)

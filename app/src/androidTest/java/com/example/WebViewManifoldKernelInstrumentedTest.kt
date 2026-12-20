@@ -1,6 +1,10 @@
 package com.example
 
+import android.app.ActivityManager
 import android.content.Context
+import android.os.Process
+import android.os.SystemClock
+import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.cad.BooleanOperation
@@ -18,11 +22,13 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.Timeout
 import org.junit.runner.RunWith
 import java.security.MessageDigest
+import kotlin.math.max
 
 @RunWith(AndroidJUnit4::class)
 class WebViewManifoldKernelInstrumentedTest {
@@ -67,6 +73,10 @@ class WebViewManifoldKernelInstrumentedTest {
     @Test
     fun webViewKernel_runsBooleanOperationWithoutFallback() = runBlocking {
         val context: Context = InstrumentationRegistry.getInstrumentation().targetContext
+        assumeTrue(
+            "Installed WebView does not support WebAssembly",
+            ManifoldAndroidTestSupport.webViewSupportsWebAssembly(context),
+        )
         val meshA = MeshBuilder.buildMesh(
             CadObjectDescriptor(
                 objId = "webview_a",
@@ -114,6 +124,64 @@ class WebViewManifoldKernelInstrumentedTest {
             assertTrue("WebView result must be watertight", CadKernelMath.isWatertight(rebuilt))
             assertEquals(15_000f, CadKernelMath.signedVolumeMm3(rebuilt), 5f)
             assertEquals(4_200f, CadKernelMath.surfaceAreaMm2(rebuilt), 5f)
+        } finally {
+            kernel.dispose()
+        }
+    }
+
+    @Test
+    fun webViewKernel_handlesLargeMeshWithinTimeAndMemoryBudget() = runBlocking {
+        val context: Context = ApplicationProvider.getApplicationContext()
+        assumeTrue(
+            "Installed WebView does not support WebAssembly",
+            ManifoldAndroidTestSupport.webViewSupportsWebAssembly(context),
+        )
+        val sphereMesh = ManifoldAndroidTestSupport.buildUvSphereMesh(radius = 1f, stacks = 64, slices = 128)
+        val sourceVolume = CadKernelMath.signedVolumeMm3(sphereMesh)
+        val innerBox = MeshBuilder.buildMesh(
+            CadObjectDescriptor(
+                objId = "large_inner_box",
+                name = "Inner Box",
+                kind = CadKind.BOX,
+                width = 0.4f,
+                height = 0.4f,
+                depth = 0.4f,
+            ),
+        )
+        val transport = WebViewManifoldTransport(context)
+        val kernel = HybridManifoldGeometryKernel(
+            transport = transport,
+            fallback = StrictWebViewFallbackKernel(),
+            rpcTimeoutMs = 60_000L,
+        )
+        try {
+            val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            val pidArray = intArrayOf(Process.myPid())
+            val beforePssKb = activityManager.getProcessMemoryInfo(pidArray).firstOrNull()?.totalPss ?: 0
+            val started = SystemClock.elapsedRealtime()
+            val result = kernel.booleanOperation(
+                meshA = sphereMesh,
+                meshB = innerBox,
+                operation = BooleanOperation.UNION,
+                resultId = "large_union",
+                resultName = "Large Union",
+                colorHex = 0xFF22D3EEL,
+            )
+            val elapsedMs = SystemClock.elapsedRealtime() - started
+            assertNotNull("Expected real WebView result for large mesh", result)
+            val rebuilt = MeshBuilder.buildMesh(result!!)
+            assertTrue("Large mesh result must be watertight", CadKernelMath.isWatertight(rebuilt))
+            assertTrue("Large mesh result should keep the dense tessellation", rebuilt.triangles.size >= 10_000)
+            assertEquals(
+                "Large mesh union volume matches the source sphere",
+                sourceVolume,
+                CadKernelMath.signedVolumeMm3(rebuilt),
+                max(50f, sourceVolume * 0.02f),
+            )
+            assertTrue("Large mesh took ${elapsedMs}ms (limit 30000ms)", elapsedMs < 30_000L)
+            val afterPssKb = activityManager.getProcessMemoryInfo(pidArray).firstOrNull()?.totalPss ?: 0
+            val growthKb = afterPssKb - beforePssKb
+            assertTrue("Process PSS grew by ${growthKb}KB (limit 256MB)", growthKb < 256 * 1024)
         } finally {
             kernel.dispose()
         }

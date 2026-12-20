@@ -50,6 +50,7 @@ function inspectMesh(vertices, indices) {
   const halfEdges = new Map();
   let volume = 0;
   let area = 0;
+  let degenerateTriangles = 0;
   let minX = Infinity;
   let minY = Infinity;
   let minZ = Infinity;
@@ -98,7 +99,9 @@ function inspectMesh(vertices, indices) {
     const nx = e1[1] * e2[2] - e1[2] * e2[1];
     const ny = e1[2] * e2[0] - e1[0] * e2[2];
     const nz = e1[0] * e2[1] - e1[1] * e2[0];
-    area += 0.5 * Math.hypot(nx, ny, nz);
+    const area2 = Math.hypot(nx, ny, nz);
+    area += 0.5 * area2;
+    if (area2 <= 1e-12) degenerateTriangles++;
   }
 
   let openHalfEdges = 0;
@@ -116,6 +119,7 @@ function inspectMesh(vertices, indices) {
     vertexCount,
     watertight: halfEdges.size > 0 && openHalfEdges === 0,
     openHalfEdges,
+    degenerateTriangles,
     boundsMin: [minX, minY, minZ],
     boundsMax: [maxX, maxY, maxZ],
   };
@@ -216,7 +220,7 @@ function startKernelBridge() {
     }
   });
 
-  function nextLine(timeoutMs = 15_000) {
+  function nextLine(timeoutMs = 30_000) {
     if (bufferedLines.length) return Promise.resolve(bufferedLines.shift());
     return new Promise((resolve, reject) => {
       const entry = {
@@ -817,6 +821,277 @@ test('repeated and concurrent requests keep request IDs and memory bounded', TES
   assert.ok(bufferGrowth <= concurrency.memoryBoundBytes, `array buffers grew by ${bufferGrowth} bytes`);
   assert.ok(externalGrowth <= concurrency.memoryBoundBytes, `external memory grew by ${externalGrowth} bytes`);
   assert.ok(rssGrowth <= concurrency.memoryBoundBytes * 8, `RSS grew by ${rssGrowth} bytes`);
+});
+
+function mulberry32(seed) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function makeBox(center, size, rotZ = 0) {
+  const [cx, cy, cz] = center;
+  const [sx, sy, sz] = size;
+  const hx = sx / 2;
+  const hy = sy / 2;
+  const hz = sz / 2;
+  const cos = Math.cos(rotZ);
+  const sin = Math.sin(rotZ);
+  const local = [
+    [-hx, -hy, -hz], [hx, -hy, -hz], [hx, hy, -hz], [-hx, hy, -hz],
+    [-hx, -hy, hz], [hx, -hy, hz], [hx, hy, hz], [-hx, hy, hz],
+  ];
+  const vertices = [];
+  for (const [x, y, z] of local) {
+    vertices.push(cx + x * cos - y * sin, cy + x * sin + y * cos, cz + z);
+  }
+  const indices = [
+    0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7,
+    0, 1, 5, 0, 5, 4, 2, 3, 7, 2, 7, 6,
+    0, 4, 7, 0, 7, 3, 1, 2, 6, 1, 6, 5,
+  ];
+  return { vertices, indices };
+}
+
+function orientOutward(mesh) {
+  const info = inspectMesh(mesh.vertices, mesh.indices);
+  if (info.volume >= 0) return mesh;
+  const indices = [];
+  for (let i = 0; i < mesh.indices.length; i += 3) {
+    indices.push(mesh.indices[i], mesh.indices[i + 2], mesh.indices[i + 1]);
+  }
+  return { vertices: mesh.vertices, indices };
+}
+
+function makeUvSphere(radius, stacks, slices) {
+  const vertices = [];
+  const addVertex = (x, y, z) => {
+    vertices.push(x, y, z);
+    return vertices.length / 3 - 1;
+  };
+  const top = addVertex(0, radius, 0);
+  const ringStarts = [];
+  for (let stack = 1; stack < stacks; stack++) {
+    const phi = (stack / stacks) * Math.PI;
+    ringStarts.push(vertices.length / 3);
+    for (let slice = 0; slice < slices; slice++) {
+      const theta = (slice / slices) * 2 * Math.PI;
+      addVertex(
+        radius * Math.sin(phi) * Math.cos(theta),
+        radius * Math.cos(phi),
+        radius * Math.sin(phi) * Math.sin(theta),
+      );
+    }
+  }
+  const bottom = addVertex(0, -radius, 0);
+  const ring = (ringIndex, slice) => ringStarts[ringIndex] + (slice % slices);
+  const indices = [];
+  for (let slice = 0; slice < slices; slice++) {
+    indices.push(top, ring(0, slice), ring(0, slice + 1));
+  }
+  for (let ringIndex = 0; ringIndex < ringStarts.length - 1; ringIndex++) {
+    for (let slice = 0; slice < slices; slice++) {
+      const a = ring(ringIndex, slice);
+      const b = ring(ringIndex, slice + 1);
+      const c = ring(ringIndex + 1, slice);
+      const d = ring(ringIndex + 1, slice + 1);
+      indices.push(a, c, d, a, d, b);
+    }
+  }
+  const lastRing = ringStarts.length - 1;
+  for (let slice = 0; slice < slices; slice++) {
+    indices.push(bottom, ring(lastRing, slice + 1), ring(lastRing, slice));
+  }
+  return orientOutward({ vertices, indices });
+}
+
+test('randomized valid meshes satisfy boolean, shell, split, and hull invariants', TEST_TIMEOUT, async () => {
+  const rng = mulberry32(0xc0ffee);
+  const range = (lo, hi) => lo + (hi - lo) * rng();
+  const approx = (actual, expected, relTol = 2e-4, absTol = 1e-5) =>
+    Math.abs(actual - expected) <= Math.max(absTol, Math.abs(expected) * relTol);
+  let operationCount = 0;
+  let generatedMeshes = 0;
+
+  const assertClosedResult = (response, label) => {
+    assert.equal(response.id, label);
+    assert.equal(response.ok, true, `${label}: ${response.error}`);
+    const mesh = inspectMesh(response.vertices, response.indices);
+    assert.equal(mesh.watertight, true, `${label}: mesh must be closed`);
+    assert.equal(mesh.degenerateTriangles, 0, `${label}: mesh must not contain degenerate triangles`);
+    assert.ok(mesh.volume > 0, `${label}: volume must be positive, got ${mesh.volume}`);
+    assertClose(mesh.volume, response.volumeUnits3, 1e-4, `${label} reported volume`);
+    assertClose(mesh.area, response.areaUnits2, 1e-4, `${label} reported area`);
+    return mesh;
+  };
+
+  for (let caseIndex = 0; caseIndex < 10; caseIndex++) {
+    const sizeA = [range(1.3, 2.4), range(1.3, 2.4), range(1.3, 2.4)];
+    const sizeB = [range(1.3, 2.4), range(1.3, 2.4), range(1.3, 2.4)];
+    const centerA = [range(-0.4, 0.4), range(-0.4, 0.4), range(-0.4, 0.4)];
+    const minSide = Math.min(...sizeA);
+    const offset = [range(0.12, 0.25) * minSide, range(0.12, 0.25) * minSide, range(0.12, 0.25) * minSide];
+    const centerB = [centerA[0] + offset[0], centerA[1] + offset[1], centerA[2] + offset[2]];
+    const rotA = caseIndex % 3 === 0 ? 0 : range(-Math.PI / 4, Math.PI / 4);
+    const rotB = caseIndex % 3 === 0 ? Math.PI / 12 : range(-Math.PI / 4, Math.PI / 4);
+    const meshA = makeBox(centerA, sizeA, rotA);
+    const meshB = makeBox(centerB, sizeB, rotB);
+    generatedMeshes += 2;
+    const sourceA = inspectMesh(meshA.vertices, meshA.indices);
+    const sourceB = inspectMesh(meshB.vertices, meshB.indices);
+    assert.ok(sourceA.volume > 0 && sourceB.volume > 0, `case ${caseIndex}: source boxes must have positive volume`);
+
+    const booleans = {};
+    for (const operation of ['UNION', 'INTERSECT', 'DIFFERENCE']) {
+      const id = `fuzz_${caseIndex}_${operation.toLowerCase()}`;
+      const response = await executeKernelRequest({
+        id,
+        op: 'boolean',
+        args: {
+          operation,
+          vertA: meshA.vertices,
+          idxA: meshA.indices,
+          vertB: meshB.vertices,
+          idxB: meshB.indices,
+        },
+      });
+      booleans[operation] = assertClosedResult(response, id);
+      operationCount++;
+    }
+    assert.ok(
+      approx(booleans.UNION.volume + booleans.INTERSECT.volume, sourceA.volume + sourceB.volume, 3e-4),
+      `case ${caseIndex}: inclusion-exclusion union+intersect=${booleans.UNION.volume + booleans.INTERSECT.volume} ` +
+        `sourceSum=${sourceA.volume + sourceB.volume}`,
+    );
+    assert.ok(
+      approx(booleans.DIFFERENCE.volume + booleans.INTERSECT.volume, sourceA.volume, 3e-4),
+      `case ${caseIndex}: difference+intersect=${booleans.DIFFERENCE.volume + booleans.INTERSECT.volume} ` +
+        `sourceA=${sourceA.volume}`,
+    );
+    assert.ok(booleans.INTERSECT.volume <= Math.min(sourceA.volume, sourceB.volume) + 1e-4);
+    assert.ok(booleans.UNION.volume >= Math.max(sourceA.volume, sourceB.volume) - 1e-4);
+
+    const shellId = `fuzz_${caseIndex}_shell`;
+    const wallUnits = range(0.05, 0.15);
+    const shellResponse = await executeKernelRequest({
+      id: shellId,
+      op: 'hollowShell',
+      args: { vertA: meshA.vertices, idxA: meshA.indices, wallUnits },
+    });
+    const shellMesh = assertClosedResult(shellResponse, shellId);
+    assert.ok(
+      shellMesh.volume < sourceA.volume - 1e-4,
+      `case ${caseIndex}: shell volume ${shellMesh.volume} must be smaller than outer ${sourceA.volume}`,
+    );
+    operationCount++;
+
+    const splitId = `fuzz_${caseIndex}_split`;
+    const normal = caseIndex % 2 === 0 ? [1, 0, 0] : [0, 1, 0];
+    const splitOffset = normal[0] * centerA[0] + normal[1] * centerA[1] + normal[2] * centerA[2];
+    const splitResponse = await executeKernelRequest({
+      id: splitId,
+      op: 'splitByPlane',
+      args: { vertA: meshA.vertices, idxA: meshA.indices, normal, offset: splitOffset },
+    });
+    assert.equal(splitResponse.id, splitId);
+    assert.equal(splitResponse.ok, true, `${splitId}: ${splitResponse.error}`);
+    const positiveMesh = inspectMesh(splitResponse.vertices, splitResponse.indices);
+    const negativeMesh = inspectMesh(splitResponse.secondaryVertices, splitResponse.secondaryIndices);
+    for (const [label, half] of [['positive', positiveMesh], ['negative', negativeMesh]]) {
+      assert.equal(half.watertight, true, `${splitId} ${label}: half must be closed`);
+      assert.equal(half.degenerateTriangles, 0, `${splitId} ${label}: half must not contain degenerate triangles`);
+      assert.ok(half.volume > 0, `${splitId} ${label}: half volume must be positive`);
+    }
+    assert.ok(
+      approx(positiveMesh.volume + negativeMesh.volume, sourceA.volume, 3e-4),
+      `${splitId}: halves volume ${positiveMesh.volume + negativeMesh.volume} must match ${sourceA.volume}`,
+    );
+    assert.ok(
+      positiveMesh.area + negativeMesh.area >= sourceA.area - 1e-4,
+      `${splitId}: split halves must include the cut faces`,
+    );
+    operationCount++;
+
+    const hullId = `fuzz_${caseIndex}_hull`;
+    const hullResponse = await executeKernelRequest({
+      id: hullId,
+      op: 'convexHull',
+      args: { vertA: meshA.vertices, idxA: meshA.indices, vertB: meshB.vertices, idxB: meshB.indices },
+    });
+    const hullMesh = assertClosedResult(hullResponse, hullId);
+    assert.ok(
+      hullMesh.volume >= Math.max(sourceA.volume, sourceB.volume) - 1e-3,
+      `case ${caseIndex}: hull volume ${hullMesh.volume} must cover both boxes`,
+    );
+    operationCount++;
+  }
+
+  assert.equal(generatedMeshes, 20);
+  assert.equal(operationCount, 60);
+});
+
+test('large mesh union stays within time and memory budgets and works through the bridge', TEST_TIMEOUT, async () => {
+  const sphere = makeUvSphere(1.0, 64, 128);
+  const sphereInfo = inspectMesh(sphere.vertices, sphere.indices);
+  assert.equal(sphereInfo.watertight, true, 'generated sphere must be closed');
+  assert.equal(sphereInfo.degenerateTriangles, 0, 'generated sphere must not contain degenerate triangles');
+  assert.ok(sphereInfo.triangleCount >= 16_000, `expected a dense sphere, got ${sphereInfo.triangleCount} triangles`);
+  const innerBox = makeBox([0, 0, 0], [0.4, 0.4, 0.4]);
+  const args = {
+    operation: 'UNION',
+    vertA: sphere.vertices,
+    idxA: sphere.indices,
+    vertB: innerBox.vertices,
+    idxB: innerBox.indices,
+  };
+
+  if (typeof global.gc === 'function') global.gc();
+  const before = process.memoryUsage();
+  const started = performance.now();
+  const direct = await executeKernelRequest({ id: 'large_direct', op: 'boolean', args });
+  const elapsedMs = performance.now() - started;
+  assert.equal(direct.id, 'large_direct');
+  assert.equal(direct.ok, true, direct.error);
+  const directMesh = inspectMesh(direct.vertices, direct.indices);
+  assert.equal(directMesh.watertight, true, 'large union result must be closed');
+  assert.equal(directMesh.degenerateTriangles, 0, 'large union result must not contain degenerate triangles');
+  assert.ok(directMesh.triangleCount >= 16_000, `dense result lost triangles: ${directMesh.triangleCount}`);
+  assert.ok(
+    Math.abs(directMesh.volume - sphereInfo.volume) / sphereInfo.volume < 0.005,
+    `large union volume ${directMesh.volume} must match source sphere volume ${sphereInfo.volume}`,
+  );
+  assert.ok(elapsedMs < 15_000, `large mesh union took ${elapsedMs.toFixed(1)}ms (limit 15000ms)`);
+  if (typeof global.gc === 'function') global.gc();
+  const after = process.memoryUsage();
+  const heapGrowth = after.heapUsed - before.heapUsed;
+  const externalGrowth = after.external - before.external;
+  const rssGrowth = after.rss - before.rss;
+  assert.ok(heapGrowth < 64 * 1024 * 1024, `large mesh heap grew by ${heapGrowth} bytes`);
+  assert.ok(externalGrowth < 64 * 1024 * 1024, `large mesh external memory grew by ${externalGrowth} bytes`);
+  assert.ok(rssGrowth < 256 * 1024 * 1024, `large mesh RSS grew by ${rssGrowth} bytes`);
+
+  const bridge = startKernelBridge();
+  try {
+    const bridgeStarted = performance.now();
+    const viaBridge = await bridge.send({ id: 'large_bridge', op: 'boolean', args });
+    const bridgeElapsedMs = performance.now() - bridgeStarted;
+    assert.equal(viaBridge.id, 'large_bridge');
+    assert.equal(viaBridge.ok, true, viaBridge.error);
+    const bridgeMesh = inspectMesh(viaBridge.vertices, viaBridge.indices);
+    assert.equal(bridgeMesh.watertight, true, 'large bridge union result must be closed');
+    assert.equal(bridgeMesh.degenerateTriangles, 0, 'large bridge result must not contain degenerate triangles');
+    assert.ok(
+      Math.abs(bridgeMesh.volume - sphereInfo.volume) / sphereInfo.volume < 0.005,
+      `bridge union volume ${bridgeMesh.volume} must match source sphere volume ${sphereInfo.volume}`,
+    );
+    assert.ok(bridgeElapsedMs < 20_000, `large bridge union took ${bridgeElapsedMs.toFixed(1)}ms (limit 20000ms)`);
+  } finally {
+    await bridge.stop().catch(() => {});
+  }
 });
 
 test('ensureManifoldKernel retries after a missing or corrupt wasm file is fixed', TEST_TIMEOUT, async () => {

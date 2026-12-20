@@ -420,7 +420,7 @@ class ManifoldBridgeAndOnboardingTest {
                 onboardingPreferences = prefs,
             )
             kotlinx.coroutines.withTimeout(5_000L) {
-                while (firstVm.uiState.value.isLoading) {
+                while (firstVm.uiState.value.isLoading || !firstVm.uiState.value.showOnboarding) {
                     kotlinx.coroutines.delay(15L)
                 }
             }

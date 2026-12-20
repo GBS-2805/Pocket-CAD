@@ -3,13 +3,16 @@ package com.example.cad
 import android.annotation.SuppressLint
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.util.Log
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.annotation.RequiresApi
 import com.example.data.CadKind
 import com.example.data.CadObjectDescriptor
 import kotlinx.coroutines.CancellationException
@@ -23,6 +26,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayInputStream
+import java.io.InputStream
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -817,6 +821,10 @@ class HybridManifoldGeometryKernel(
  */
 class WebViewManifoldTransport(
     context: Context,
+    private val kernelAssetProvider: (String) -> InputStream = { fileName ->
+        context.applicationContext.assets.open("kernel/$fileName")
+    },
+    private val kernelInitTimeoutMs: Long = KERNEL_INIT_TIMEOUT_MS,
 ) : ManifoldRpcTransport {
     private val appContext = context.applicationContext
     private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -846,7 +854,7 @@ class WebViewManifoldTransport(
             withContext(Dispatchers.Main.immediate) {
                 ensureInitializedOnMain()
             }
-            val ready = withTimeoutOrNull(KERNEL_INIT_TIMEOUT_MS) {
+            val ready = withTimeoutOrNull(kernelInitTimeoutMs.coerceAtLeast(1L)) {
                 readyDeferred.await()
             } ?: false
             if (!ready || !isAvailable) return@withLock null
@@ -877,15 +885,33 @@ class WebViewManifoldTransport(
         readyDeferred.complete(false)
         pendingResponses.values.forEach { it.complete(null) }
         pendingResponses.clear()
-        mainScope.launch {
-            val view = webView
-            webView = null
-            if (view != null) {
-                runCatching {
-                    view.removeJavascriptInterface(JS_BRIDGE_NAME)
-                    view.stopLoading()
-                    view.destroy()
-                }
+        mainScope.launch { teardownWebView() }
+    }
+
+    /**
+     * Marks the WebView kernel unusable, releases waiting calls, and tears down the
+     * WebView. Subsequent HybridManifoldGeometryKernel calls fall back to Kotlin.
+     */
+    private fun failAndTearDown() {
+        initFailed.set(true)
+        readyDeferred.complete(false)
+        pendingResponses.values.forEach { it.complete(null) }
+        pendingResponses.clear()
+        mainScope.launch { teardownWebView() }
+    }
+
+    internal fun simulateRendererCrashForTest() {
+        failAndTearDown()
+    }
+
+    private fun teardownWebView() {
+        val view = webView
+        webView = null
+        if (view != null) {
+            runCatching {
+                view.removeJavascriptInterface(JS_BRIDGE_NAME)
+                view.stopLoading()
+                view.destroy()
             }
         }
     }
@@ -920,6 +946,16 @@ class WebViewManifoldTransport(
                         val url = request?.url ?: return forbiddenResponse()
                         return serveLocalAssetOrForbid(url)
                     }
+
+                    @RequiresApi(Build.VERSION_CODES.O)
+                    override fun onRenderProcessGone(
+                        view: WebView?,
+                        detail: RenderProcessGoneDetail?,
+                    ): Boolean {
+                        Log.w(TAG, "WebView renderer gone (crashed=${detail?.didCrash()}); using Kotlin kernel fallback")
+                        failAndTearDown()
+                        return true
+                    }
                 }
             }
             webView = view
@@ -941,7 +977,7 @@ class WebViewManifoldTransport(
         val spec = ALLOWED_ASSETS[fileName] ?: return forbiddenResponse()
 
         return runCatching {
-            val stream = appContext.assets.open("kernel/$fileName")
+            val stream = kernelAssetProvider(fileName)
             WebResourceResponse(
                 spec.mimeType,
                 spec.encoding,
@@ -975,8 +1011,7 @@ class WebViewManifoldTransport(
         @JavascriptInterface
         fun onInitError(message: String?) {
             Log.w(TAG, "Manifold WASM init error: $message")
-            initFailed.set(true)
-            readyDeferred.complete(false)
+            failAndTearDown()
         }
 
         @JavascriptInterface

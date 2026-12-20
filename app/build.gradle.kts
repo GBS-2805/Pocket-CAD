@@ -25,6 +25,10 @@ android {
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
+  // CI can run the instrumented suite against the minified release build with
+  // -Pformia.testBuildType=release. The default stays debug for local runs.
+  testBuildType = (project.findProperty("formia.testBuildType") as String?) ?: "debug"
+
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
   // and updating Android apps in AI Studio.
   signingConfigs {
@@ -46,7 +50,8 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
@@ -67,6 +72,13 @@ android {
     buildConfig = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
+  sourceSets {
+    getByName("androidTest") {
+      // Package the shared kernel fixtures into the instrumentation APK so device
+      // tests compare WebView output against the same Node/JVM expectations.
+      assets.srcDir(rootProject.file("test-fixtures"))
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
@@ -165,24 +177,38 @@ abstract class VerifyKernelAssetsInApkTask : org.gradle.api.DefaultTask() {
   @get:org.gradle.api.tasks.Input
   abstract val requiredAssets: org.gradle.api.provider.ListProperty<String>
 
+  @get:org.gradle.api.tasks.Input
+  abstract val assetPathPrefix: org.gradle.api.provider.Property<String>
+
   @org.gradle.api.tasks.TaskAction
   fun verify() {
     val apk = apkFile.get().asFile
-    check(apk.isFile) { "Missing debug APK at ${apk.absolutePath}" }
+    check(apk.isFile) { "Missing archive at ${apk.absolutePath}" }
     val assetsRoot = assetsDir.get().asFile
+    val prefix = assetPathPrefix.get()
     ZipFile(apk).use { zip ->
       for (name in requiredAssets.get()) {
-        val entry = zip.getEntry("assets/kernel/$name")
-          ?: error("Debug APK is missing assets/kernel/$name")
+        val entryPath = "$prefix$name"
+        val entry = zip.getEntry(entryPath)
+          ?: error("${apk.name} is missing $entryPath")
         val packaged = zip.getInputStream(entry).use { it.readBytes() }
         val source = File(assetsRoot, name).readBytes()
         check(packaged.contentEquals(source)) {
-          "Packaged assets/kernel/$name does not match the source file"
+          "Packaged $entryPath does not match the source file"
         }
       }
     }
   }
 }
+
+val kernelAssetNames = listOf(
+  "bridge.html",
+  "kernel_rpc.js",
+  "manifold.js",
+  "manifold.wasm",
+  "LICENSE",
+  "kernel-manifest.json",
+)
 
 val verifyKernelAssetsInDebugApk = tasks.register<VerifyKernelAssetsInApkTask>("verifyKernelAssetsInDebugApk") {
   group = "verification"
@@ -190,16 +216,28 @@ val verifyKernelAssetsInDebugApk = tasks.register<VerifyKernelAssetsInApkTask>("
   dependsOn("assembleDebug")
   apkFile.set(layout.buildDirectory.file("outputs/apk/debug/app-debug.apk"))
   assetsDir.set(layout.projectDirectory.dir("src/main/assets/kernel"))
-  requiredAssets.set(
-    listOf(
-      "bridge.html",
-      "kernel_rpc.js",
-      "manifold.js",
-      "manifold.wasm",
-      "LICENSE",
-      "kernel-manifest.json",
-    ),
-  )
+  requiredAssets.set(kernelAssetNames)
+  assetPathPrefix.set("assets/kernel/")
+}
+
+val verifyKernelAssetsInReleaseApk = tasks.register<VerifyKernelAssetsInApkTask>("verifyKernelAssetsInReleaseApk") {
+  group = "verification"
+  description = "Verifies that the minified release APK contains the bundled Manifold kernel assets and manifest."
+  dependsOn("assembleRelease")
+  apkFile.set(layout.buildDirectory.file("outputs/apk/release/app-release.apk"))
+  assetsDir.set(layout.projectDirectory.dir("src/main/assets/kernel"))
+  requiredAssets.set(kernelAssetNames)
+  assetPathPrefix.set("assets/kernel/")
+}
+
+val verifyKernelAssetsInReleaseAab = tasks.register<VerifyKernelAssetsInApkTask>("verifyKernelAssetsInReleaseAab") {
+  group = "verification"
+  description = "Verifies that the release Android App Bundle contains the bundled Manifold kernel assets and manifest."
+  dependsOn("bundleRelease")
+  apkFile.set(layout.buildDirectory.file("outputs/bundle/release/app-release.aab"))
+  assetsDir.set(layout.projectDirectory.dir("src/main/assets/kernel"))
+  requiredAssets.set(kernelAssetNames)
+  assetPathPrefix.set("base/assets/kernel/")
 }
 
 // Some unused dependencies are commented out below instead of being removed.
