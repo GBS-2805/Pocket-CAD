@@ -109,7 +109,7 @@ The drift job checks Manifold, active Node LTS lines, AGP, Kotlin, Gradle, Andro
 ```bash
 node --test tools/ci_metrics.test.mjs tools/kernel_perf.test.mjs
 node tools/check_toolchain_updates.mjs --report drift-report.md --json drift-report.json
-node tools/ci_metrics.mjs --repo GBS-2805/Pocket-CAD --workflow android-ci.yml --job android-webview-matrix --limit 15 --markdown ci-metrics.md
+node tools/ci_metrics.mjs --repo GBS-2805/Pocket-CAD --workflow android-ci.yml --job android-webview-matrix --limit 15 --markdown > ci-metrics.md
 ```
 
 Run the real-device smoke test locally on a USB-connected, unlocked ARM64 phone:
