@@ -30,7 +30,7 @@ Debug builds (`./gradlew :app:assembleDebug`) compile and package out of the box
 
 ### JVM Unit Tests (Kernel, Codec, Draft Store, Section Math & Robolectric)
 
-Requires **JDK 21** because `ExampleRobolectricTest` targets Android SDK 36 (`@Config(sdk = [36])`), which requires Java 21 in Robolectric:
+Requires **JDK 21** because `ExampleRobolectricTest` targets Android SDK 36 (`@Config(sdk = [36])`), which requires Java 21 in Robolectric. The real-kernel JVM tests also require **Node.js 22+** because they start the Node bridge:
 
 ```bash
 ./gradlew :app:testDebugUnitTest
@@ -38,10 +38,26 @@ Requires **JDK 21** because `ExampleRobolectricTest` targets Android SDK 36 (`@C
 
 ### Manifold JS/WASM Kernel Tests (Node)
 
-JVM unit tests run the real bundled JS/WASM kernel through Node.js. You can also test the kernel assets directly with Node 22+:
+JVM unit tests run the real bundled JS/WASM kernel through Node.js. You can also test the kernel assets directly with Node 22 or Node 24:
 
 ```bash
-node --test kernel.test.mjs
+node --expose-gc --test --test-timeout=60000 kernel.test.mjs
+```
+
+The Node and JVM suites read shared test meshes and expected values from `test-fixtures/manifold_kernel_fixtures.json`. Tests also verify the pinned Manifold 3.5.5 version and SHA-256 file hashes in `app/src/main/assets/kernel/kernel-manifest.json`. CI runs this suite on Node 22 and Node 24.
+
+### Kernel APK and Android WebView Tests
+
+Check that the debug APK contains every bundled kernel file:
+
+```bash
+./gradlew :app:assembleDebug :app:verifyKernelAssetsInDebugApk
+```
+
+Run the instrumented WebView test on an emulator or device. It loads the real kernel in WebView and runs a boolean operation with fallback disabled:
+
+```bash
+./gradlew :app:connectedDebugAndroidTest
 ```
 
 ### Android Debug Build

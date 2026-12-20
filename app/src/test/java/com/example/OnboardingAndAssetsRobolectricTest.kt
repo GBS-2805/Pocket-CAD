@@ -24,6 +24,11 @@ class OnboardingAndAssetsRobolectricTest {
         assertTrue("Missing manifold.js in assets/kernel", "manifold.js" in kernelFiles)
         assertTrue("Missing manifold.wasm in assets/kernel", "manifold.wasm" in kernelFiles)
         assertTrue("Missing LICENSE in assets/kernel", "LICENSE" in kernelFiles)
+        assertTrue("Missing kernel-manifest.json in assets/kernel", "kernel-manifest.json" in kernelFiles)
+
+        val manifest = context.assets.open("kernel/kernel-manifest.json").bufferedReader().use { it.readText() }
+        assertTrue(manifest.contains("3.5.5"))
+        assertTrue(manifest.contains("manifold.wasm"))
 
         val bridgeHtml = context.assets.open("kernel/bridge.html").bufferedReader().use { it.readText() }
         assertTrue(bridgeHtml.contains("formiaKernelCall"))

@@ -11,6 +11,10 @@ const lines = readline.createInterface({
   crlfDelay: Infinity,
 });
 
+function writeResponse(response) {
+  process.stdout.write(JSON.stringify(response) + '\n');
+}
+
 for await (const line of lines) {
   const trimmed = line.trim();
   if (!trimmed) continue;
@@ -19,16 +23,23 @@ for await (const line of lines) {
   try {
     request = JSON.parse(trimmed);
   } catch (err) {
-    process.stdout.write(
-      JSON.stringify({
-        id: '',
-        ok: false,
-        error: 'Invalid JSON request: ' + String(err),
-      }) + '\n',
-    );
+    writeResponse({
+      id: '',
+      ok: false,
+      error: 'Invalid JSON request: ' + String(err),
+    });
     continue;
   }
 
-  const response = await executeKernelRequest(request);
-  process.stdout.write(JSON.stringify(response) + '\n');
+  try {
+    const response = await executeKernelRequest(request);
+    writeResponse(response);
+  } catch (err) {
+    const id = request && request.id !== undefined ? String(request.id) : '';
+    writeResponse({
+      id,
+      ok: false,
+      error: String(err && err.message ? err.message : err),
+    });
+  }
 }

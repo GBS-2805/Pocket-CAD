@@ -27,15 +27,16 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
-import java.io.BufferedReader
-import java.io.BufferedWriter
-import java.io.File
+import org.junit.rules.Timeout
 import java.nio.file.Files
-import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 class ManifoldBridgeAndOnboardingTest {
+
+    @get:Rule
+    val timeout: Timeout = Timeout.seconds(120)
 
     @Test
     fun weldMeshVertices_deduplicatesBoxCornersAndEncodesValidRpc() {
@@ -372,11 +373,9 @@ class ManifoldBridgeAndOnboardingTest {
             val shellMesh = MeshBuilder.buildMesh(shell!!)
             assertTrue("Expected watertight hollow shell", CadKernelMath.isWatertight(shellMesh))
             val shellVolumeMm3 = CadKernelMath.signedVolumeMm3(shellMesh)
-            assertTrue(
-                "Expected hollow shell volume between 1000 and 7000 mm3, got $shellVolumeMm3",
-                shellVolumeMm3 in 1_000f..7_000f,
-            )
-            assertEquals(2_567.4f, shellVolumeMm3, 20f)
+            // Side 2 units, wall 0.2 units: 8 - (2 - 2*0.2)^3 = 3.904 units^3 = 3904 mm^3.
+            assertEquals(3_904f, shellVolumeMm3, 5f)
+            assertEquals(3_936f, CadKernelMath.surfaceAreaMm2(shellMesh), 5f)
         } finally {
             kernel.dispose()
         }
@@ -459,109 +458,4 @@ class ManifoldBridgeAndOnboardingTest {
         }
     }
 
-    private class FailOnFallbackKernel : GeometryKernel {
-        override val engineName: String = "FailOnFallback"
-
-        override suspend fun booleanOperation(
-            meshA: CadMesh,
-            meshB: CadMesh,
-            operation: BooleanOperation,
-            resultId: String,
-            resultName: String,
-            colorHex: Long,
-        ): CadObjectDescriptor? = error("Fallback must not be used when the real Manifold kernel is available")
-
-        override suspend fun hollowShellOperation(
-            mesh: CadMesh,
-            wallThicknessUnits: Float,
-            resultId: String,
-            resultName: String,
-            colorHex: Long,
-        ): CadObjectDescriptor? = error("Fallback must not be used when the real Manifold kernel is available")
-
-        override suspend fun planarSplitOperation(
-            mesh: CadMesh,
-            normal: Vec3,
-            offsetUnits: Float,
-            resultIdPos: String,
-            resultIdNeg: String,
-            baseName: String,
-            colorHex: Long,
-        ): Pair<CadObjectDescriptor, CadObjectDescriptor>? = error("Fallback must not be used when the real Manifold kernel is available")
-
-        override suspend fun smoothRefineOperation(
-            mesh: CadMesh,
-            subdivisions: Int,
-            creaseAngleDeg: Float,
-            resultId: String,
-            resultName: String,
-            colorHex: Long,
-        ): CadObjectDescriptor? = error("Fallback must not be used when the real Manifold kernel is available")
-
-        override suspend fun convexHullOperation(
-            meshes: List<CadMesh>,
-            resultId: String,
-            resultName: String,
-            colorHex: Long,
-        ): CadObjectDescriptor? = error("Fallback must not be used when the real Manifold kernel is available")
-    }
-
-    private class NodeManifoldTransport : ManifoldRpcTransport {
-        private val process: Process
-        private val writer: BufferedWriter
-        private val reader: BufferedReader
-        private val stderr = StringBuilder()
-        private val stderrThread: Thread
-
-        init {
-            val scriptPath = System.getProperty("formia.kernelBridgeScript")
-                ?: error("Missing formia.kernelBridgeScript system property")
-            val scriptFile = File(scriptPath)
-            require(scriptFile.isFile) { "Missing Manifold kernel bridge script: ${scriptFile.absolutePath}" }
-            process = ProcessBuilder("node", scriptFile.absolutePath)
-                .directory(scriptFile.parentFile?.parentFile)
-                .redirectErrorStream(false)
-                .start()
-            writer = process.outputStream.bufferedWriter()
-            reader = process.inputStream.bufferedReader()
-            stderrThread = Thread {
-                runCatching {
-                    process.errorStream.bufferedReader().forEachLine { line ->
-                        synchronized(stderr) { stderr.appendLine(line) }
-                    }
-                }
-            }.apply {
-                isDaemon = true
-                start()
-            }
-        }
-
-        override val isAvailable: Boolean
-            get() = process.isAlive
-
-        override suspend fun call(requestId: String, requestJson: String, timeoutMs: Long): String? {
-            synchronized(this) {
-                if (!process.isAlive) {
-                    error("Manifold kernel bridge exited before $requestId: $stderr")
-                }
-                writer.write(requestJson)
-                writer.newLine()
-                writer.flush()
-                return reader.readLine()
-                    ?: error("Manifold kernel bridge returned no response for $requestId: $stderr")
-            }
-        }
-
-        override fun dispose() {
-            runCatching { writer.close() }
-            runCatching { reader.close() }
-            if (process.isAlive) {
-                process.destroy()
-                if (!process.waitFor(2, TimeUnit.SECONDS)) {
-                    process.destroyForcibly()
-                }
-            }
-            stderrThread.join(500)
-        }
-    }
 }
