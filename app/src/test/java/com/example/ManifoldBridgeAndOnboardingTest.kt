@@ -2,11 +2,13 @@ package com.example
 
 import com.example.cad.BooleanOperation
 import com.example.cad.CadKernelMath
+import com.example.cad.CadMesh
 import com.example.cad.GeometryKernel
 import com.example.cad.HybridManifoldGeometryKernel
 import com.example.cad.ManifoldRpcCodec
 import com.example.cad.ManifoldRpcTransport
 import com.example.cad.MeshBuilder
+import com.example.cad.Vec3
 import com.example.data.CadKind
 import com.example.data.CadObjectDescriptor
 import com.example.data.LocalCadProjectStore
@@ -26,7 +28,11 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.BufferedReader
+import java.io.BufferedWriter
+import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 class ManifoldBridgeAndOnboardingTest {
@@ -199,6 +205,183 @@ class ManifoldBridgeAndOnboardingTest {
         assertTrue("Expected volume < 27000 mm3 after subtraction, was $volMm3", abs(volMm3 - 21120f) < 500f)
     }
 
+    @Test
+    fun hybridKernel_realManifoldWasm_booleanOperationsUseRealKernelOutput() = runBlocking {
+        val meshA = MeshBuilder.buildMesh(
+            CadObjectDescriptor(
+                objId = "box_a",
+                name = "Box A",
+                kind = CadKind.BOX,
+                width = 2f,
+                height = 2f,
+                depth = 2f,
+            ),
+        )
+        val meshB = MeshBuilder.buildMesh(
+            CadObjectDescriptor(
+                objId = "box_b",
+                name = "Box B",
+                kind = CadKind.BOX,
+                width = 2f,
+                height = 2f,
+                depth = 2f,
+                posX = 1f,
+                posY = 1f,
+                posZ = 1f,
+            ),
+        )
+        val transport = NodeManifoldTransport()
+        val kernel = HybridManifoldGeometryKernel(transport, fallback = FailOnFallbackKernel())
+        try {
+            assertTrue(transport.isAvailable)
+            assertEquals("Manifold 3.5.5 WASM (Offline WebView)", kernel.engineName)
+            val expected = listOf(
+                Triple(BooleanOperation.UNION, 15f, 42f),
+                Triple(BooleanOperation.INTERSECT, 1f, 6f),
+                Triple(BooleanOperation.DIFFERENCE, 7f, 24f),
+            )
+            for ((operation, expectedVolumeUnits3, expectedAreaUnits2) in expected) {
+                val result = kernel.booleanOperation(
+                    meshA = meshA,
+                    meshB = meshB,
+                    operation = operation,
+                    resultId = "wasm_${operation.name.lowercase()}",
+                    resultName = "WASM ${operation.name}",
+                    colorHex = 0xFF22D3EEL,
+                )
+                assertNotNull("Expected real WASM result for ${operation.name}", result)
+                assertEquals(CadKind.CSG_RESULT, result!!.kind)
+                val rebuilt = MeshBuilder.buildMesh(result)
+                assertTrue(
+                    "Expected watertight WASM mesh for ${operation.name}",
+                    CadKernelMath.isWatertight(rebuilt),
+                )
+                assertEquals(
+                    "Unexpected WASM volume for ${operation.name}",
+                    expectedVolumeUnits3 * 1000f,
+                    CadKernelMath.signedVolumeMm3(rebuilt),
+                    5f,
+                )
+                assertEquals(
+                    "Unexpected WASM area for ${operation.name}",
+                    expectedAreaUnits2 * 100f,
+                    CadKernelMath.surfaceAreaMm2(rebuilt),
+                    5f,
+                )
+            }
+        } finally {
+            kernel.dispose()
+        }
+    }
+
+    @Test
+    fun hybridKernel_realManifoldWasm_coversHullSplitSmoothAndHollowShell() = runBlocking {
+        val mesh = MeshBuilder.buildMesh(
+            CadObjectDescriptor(
+                objId = "box",
+                name = "Box",
+                kind = CadKind.BOX,
+                width = 2f,
+                height = 2f,
+                depth = 2f,
+            ),
+        )
+        val hullMeshA = MeshBuilder.buildMesh(
+            CadObjectDescriptor(
+                objId = "hull_a",
+                name = "Hull A",
+                kind = CadKind.BOX,
+                width = 1f,
+                height = 1f,
+                depth = 1f,
+            ),
+        )
+        val hullMeshB = MeshBuilder.buildMesh(
+            CadObjectDescriptor(
+                objId = "hull_b",
+                name = "Hull B",
+                kind = CadKind.BOX,
+                width = 1f,
+                height = 1f,
+                depth = 1f,
+                posX = 1f,
+            ),
+        )
+        val transport = NodeManifoldTransport()
+        val kernel = HybridManifoldGeometryKernel(transport, fallback = FailOnFallbackKernel())
+        try {
+            val split = kernel.planarSplitOperation(
+                mesh = mesh,
+                normal = Vec3.UNIT_X,
+                offsetUnits = 0f,
+                resultIdPos = "split_pos",
+                resultIdNeg = "split_neg",
+                baseName = "Split",
+                colorHex = 0xFF22D3EEL,
+            )
+            assertNotNull("Expected real WASM split result", split)
+            val (positive, negative) = split!!
+            assertEquals("split_pos", positive.objId)
+            assertEquals("Split (+)", positive.name)
+            assertEquals("split_neg", negative.objId)
+            assertEquals("Split (-)", negative.name)
+            for (half in listOf(positive, negative)) {
+                val halfMesh = MeshBuilder.buildMesh(half)
+                assertTrue("Expected watertight split half", CadKernelMath.isWatertight(halfMesh))
+                assertEquals(4_000f, CadKernelMath.signedVolumeMm3(halfMesh), 5f)
+                assertEquals(1_600f, CadKernelMath.surfaceAreaMm2(halfMesh), 5f)
+            }
+
+            val hull = kernel.convexHullOperation(
+                meshes = listOf(hullMeshA, hullMeshB),
+                resultId = "hull",
+                resultName = "Hull",
+                colorHex = 0xFF22D3EEL,
+            )
+            assertNotNull("Expected real WASM convex hull result", hull)
+            val hullMesh = MeshBuilder.buildMesh(hull!!)
+            assertTrue("Expected watertight convex hull", CadKernelMath.isWatertight(hullMesh))
+            assertEquals(2_000f, CadKernelMath.signedVolumeMm3(hullMesh), 5f)
+            assertEquals(1_000f, CadKernelMath.surfaceAreaMm2(hullMesh), 5f)
+
+            val smooth = kernel.smoothRefineOperation(
+                mesh = mesh,
+                subdivisions = 1,
+                creaseAngleDeg = 45f,
+                resultId = "smooth",
+                resultName = "Smooth",
+                colorHex = 0xFF22D3EEL,
+            )
+            assertNotNull("Expected real WASM smooth refine result", smooth)
+            val smoothMesh = MeshBuilder.buildMesh(smooth!!)
+            assertTrue(
+                "Expected refined mesh to have more triangles than the source",
+                smoothMesh.triangles.size > mesh.triangles.size,
+            )
+            assertEquals(8_000f, CadKernelMath.signedVolumeMm3(smoothMesh), 10f)
+            assertEquals(2_400f, CadKernelMath.surfaceAreaMm2(smoothMesh), 10f)
+
+            val shell = kernel.hollowShellOperation(
+                mesh = mesh,
+                wallThicknessUnits = 0.2f,
+                resultId = "shell",
+                resultName = "Shell",
+                colorHex = 0xFF22D3EEL,
+            )
+            assertNotNull("Expected real WASM hollow shell result", shell)
+            val shellMesh = MeshBuilder.buildMesh(shell!!)
+            assertTrue("Expected watertight hollow shell", CadKernelMath.isWatertight(shellMesh))
+            val shellVolumeMm3 = CadKernelMath.signedVolumeMm3(shellMesh)
+            assertTrue(
+                "Expected hollow shell volume between 1000 and 7000 mm3, got $shellVolumeMm3",
+                shellVolumeMm3 in 1_000f..7_000f,
+            )
+            assertEquals(2_567.4f, shellVolumeMm3, 20f)
+        } finally {
+            kernel.dispose()
+        }
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun cadEditorViewModel_autoShowsOnboardingOnceAndPersistsSeenFlag() = runBlocking {
@@ -273,6 +456,112 @@ class ManifoldBridgeAndOnboardingTest {
         } finally {
             tempDir.deleteRecursively()
             Dispatchers.resetMain()
+        }
+    }
+
+    private class FailOnFallbackKernel : GeometryKernel {
+        override val engineName: String = "FailOnFallback"
+
+        override suspend fun booleanOperation(
+            meshA: CadMesh,
+            meshB: CadMesh,
+            operation: BooleanOperation,
+            resultId: String,
+            resultName: String,
+            colorHex: Long,
+        ): CadObjectDescriptor? = error("Fallback must not be used when the real Manifold kernel is available")
+
+        override suspend fun hollowShellOperation(
+            mesh: CadMesh,
+            wallThicknessUnits: Float,
+            resultId: String,
+            resultName: String,
+            colorHex: Long,
+        ): CadObjectDescriptor? = error("Fallback must not be used when the real Manifold kernel is available")
+
+        override suspend fun planarSplitOperation(
+            mesh: CadMesh,
+            normal: Vec3,
+            offsetUnits: Float,
+            resultIdPos: String,
+            resultIdNeg: String,
+            baseName: String,
+            colorHex: Long,
+        ): Pair<CadObjectDescriptor, CadObjectDescriptor>? = error("Fallback must not be used when the real Manifold kernel is available")
+
+        override suspend fun smoothRefineOperation(
+            mesh: CadMesh,
+            subdivisions: Int,
+            creaseAngleDeg: Float,
+            resultId: String,
+            resultName: String,
+            colorHex: Long,
+        ): CadObjectDescriptor? = error("Fallback must not be used when the real Manifold kernel is available")
+
+        override suspend fun convexHullOperation(
+            meshes: List<CadMesh>,
+            resultId: String,
+            resultName: String,
+            colorHex: Long,
+        ): CadObjectDescriptor? = error("Fallback must not be used when the real Manifold kernel is available")
+    }
+
+    private class NodeManifoldTransport : ManifoldRpcTransport {
+        private val process: Process
+        private val writer: BufferedWriter
+        private val reader: BufferedReader
+        private val stderr = StringBuilder()
+        private val stderrThread: Thread
+
+        init {
+            val scriptPath = System.getProperty("formia.kernelBridgeScript")
+                ?: error("Missing formia.kernelBridgeScript system property")
+            val scriptFile = File(scriptPath)
+            require(scriptFile.isFile) { "Missing Manifold kernel bridge script: ${scriptFile.absolutePath}" }
+            process = ProcessBuilder("node", scriptFile.absolutePath)
+                .directory(scriptFile.parentFile?.parentFile)
+                .redirectErrorStream(false)
+                .start()
+            writer = process.outputStream.bufferedWriter()
+            reader = process.inputStream.bufferedReader()
+            stderrThread = Thread {
+                runCatching {
+                    process.errorStream.bufferedReader().forEachLine { line ->
+                        synchronized(stderr) { stderr.appendLine(line) }
+                    }
+                }
+            }.apply {
+                isDaemon = true
+                start()
+            }
+        }
+
+        override val isAvailable: Boolean
+            get() = process.isAlive
+
+        override suspend fun call(requestId: String, requestJson: String, timeoutMs: Long): String? {
+            synchronized(this) {
+                if (!process.isAlive) {
+                    error("Manifold kernel bridge exited before $requestId: $stderr")
+                }
+                writer.write(requestJson)
+                writer.newLine()
+                writer.flush()
+                return reader.readLine()
+                    ?: error("Manifold kernel bridge returned no response for $requestId: $stderr")
+            }
+        }
+
+        override fun dispose() {
+            runCatching { writer.close() }
+            runCatching { reader.close() }
+            if (process.isAlive) {
+                process.destroy()
+                if (!process.waitFor(2, TimeUnit.SECONDS)) {
+                    process.destroyForcibly()
+                }
+            }
+            stderrThread.join(500)
         }
     }
 }

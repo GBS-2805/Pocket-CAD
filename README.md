@@ -36,6 +36,14 @@ Requires **JDK 21** because `ExampleRobolectricTest` targets Android SDK 36 (`@C
 ./gradlew :app:testDebugUnitTest
 ```
 
+### Manifold JS/WASM Kernel Tests (Node)
+
+JVM unit tests run the real bundled JS/WASM kernel through Node.js. You can also test the kernel assets directly with Node 22+:
+
+```bash
+node --test kernel.test.mjs
+```
+
 ### Android Debug Build
 
 ```bash

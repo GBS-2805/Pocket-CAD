@@ -4,7 +4,8 @@
   "private": true,
   "description": "Security rules unit tests for Formia Firestore database",
   "scripts": {
-    "test": "FIRESTORE_EMULATOR_HOST=127.0.0.1:8085 node --test firestore.test.js"
+    "test": "FIRESTORE_EMULATOR_HOST=127.0.0.1:8085 node --test firestore.test.js",
+    "test:kernel": "node --test kernel.test.mjs"
   },
   "devDependencies": {
     "@firebase/rules-unit-testing": "^3.0.4",
