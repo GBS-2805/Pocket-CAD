@@ -12,6 +12,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.example.data.CadKind
 import com.example.data.CadObjectDescriptor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -50,6 +51,7 @@ data class ManifoldRpcResponse(
  * Designed with zero Android dependencies so all geometry packing and RPC parsing run on JVM tests.
  */
 object ManifoldRpcCodec {
+    private const val WELD_QUANTIZATION = 10000.0
     private data class QuantizedVertexKey(val x: Long, val y: Long, val z: Long)
 
     fun weldMeshVertices(mesh: CadMesh): CadWeldedMesh? {
@@ -61,15 +63,18 @@ object ManifoldRpcCodec {
 
         fun intern(v: Vec3): Int {
             val key = QuantizedVertexKey(
-                x = (v.x.toDouble() * 10000.0).roundToLong(),
-                y = (v.y.toDouble() * 10000.0).roundToLong(),
-                z = (v.z.toDouble() * 10000.0).roundToLong(),
+                x = (v.x.toDouble() * WELD_QUANTIZATION).roundToLong(),
+                y = (v.y.toDouble() * WELD_QUANTIZATION).roundToLong(),
+                z = (v.z.toDouble() * WELD_QUANTIZATION).roundToLong(),
             )
             return internMap.getOrPut(key) {
                 val index = verts.size / 3
-                verts.add(v.x)
-                verts.add(v.y)
-                verts.add(v.z)
+                // Store the snapped position, not the raw float. Near-coplanar
+                // rotated Float32 meshes can differ by 1 ULP and make Manifold
+                // emit folded sliver triangles; a shared 1e-4 grid avoids that.
+                verts.add((key.x / WELD_QUANTIZATION).toFloat())
+                verts.add((key.y / WELD_QUANTIZATION).toFloat())
+                verts.add((key.z / WELD_QUANTIZATION).toFloat())
                 index
             }
         }
@@ -236,7 +241,12 @@ object ManifoldRpcCodec {
         resultName: String,
         colorHex: Long,
     ): CadObjectDescriptor? {
-        if (vertices.size < 9 || indices.size < 3 || vertices.size % 3 != 0) return null
+        if (
+            vertices.size < 9 ||
+            indices.size < 3 ||
+            vertices.size % 3 != 0 ||
+            indices.size % 3 != 0
+        ) return null
 
         var minX = Float.POSITIVE_INFINITY
         var minY = Float.POSITIVE_INFINITY
@@ -632,6 +642,28 @@ class HybridManifoldGeometryKernel(
         transport.dispose()
     }
 
+    private suspend fun callTransport(
+        requestId: String,
+        payload: String,
+    ): ManifoldRpcResponse? {
+        val rawResponse = try {
+            transport.call(requestId, payload, rpcTimeoutMs)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (err: Exception) {
+            runCatching { Log.d(TAG, "Manifold transport failed for $requestId: ${err.message}") }
+            null
+        } ?: return null
+        val parsed = ManifoldRpcCodec.parseResponse(rawResponse) ?: return null
+        if (parsed.id != requestId) {
+            runCatching {
+                Log.d(TAG, "Ignoring Manifold response id=${parsed.id} for request id=$requestId")
+            }
+            return null
+        }
+        return parsed
+    }
+
     override suspend fun booleanOperation(
         meshA: CadMesh,
         meshB: CadMesh,
@@ -646,24 +678,21 @@ class HybridManifoldGeometryKernel(
             if (weldedA != null && weldedB != null) {
                 val rpcId = "bool_${seq.getAndIncrement()}"
                 val payload = ManifoldRpcCodec.encodeBooleanRequest(rpcId, operation, weldedA, weldedB)
-                val rawResponse = transport.call(rpcId, payload, rpcTimeoutMs)
-                if (rawResponse != null) {
-                    val parsed = ManifoldRpcCodec.parseResponse(rawResponse)
-                    if (parsed != null && parsed.ok) {
-                        val descriptor = ManifoldRpcCodec.packCsgDescriptor(
-                            vertices = parsed.vertices,
-                            indices = parsed.indices,
-                            resultId = resultId,
-                            resultName = resultName,
-                            colorHex = colorHex,
-                        )
-                        if (descriptor != null) {
-                            return descriptor
-                        }
-                    } else if (parsed != null && !parsed.ok) {
-                        runCatching {
-                            Log.d(TAG, "Manifold WASM declined op=${operation.name}: ${parsed.error}; falling back")
-                        }
+                val parsed = callTransport(rpcId, payload)
+                if (parsed != null && parsed.ok) {
+                    val descriptor = ManifoldRpcCodec.packCsgDescriptor(
+                        vertices = parsed.vertices,
+                        indices = parsed.indices,
+                        resultId = resultId,
+                        resultName = resultName,
+                        colorHex = colorHex,
+                    )
+                    if (descriptor != null) {
+                        return descriptor
+                    }
+                } else if (parsed != null && !parsed.ok) {
+                    runCatching {
+                        Log.d(TAG, "Manifold WASM declined op=${operation.name}: ${parsed.error}; falling back")
                     }
                 }
             }
@@ -691,7 +720,7 @@ class HybridManifoldGeometryKernel(
             if (welded != null) {
                 val rpcId = "shell_${seq.getAndIncrement()}"
                 val payload = ManifoldRpcCodec.encodeHollowShellRequest(rpcId, welded, wallThicknessUnits)
-                val parsed = transport.call(rpcId, payload, rpcTimeoutMs)?.let { ManifoldRpcCodec.parseResponse(it) }
+                val parsed = callTransport(rpcId, payload)
                 if (parsed != null && parsed.ok) {
                     ManifoldRpcCodec.packCsgDescriptor(parsed.vertices, parsed.indices, resultId, resultName, colorHex)
                         ?.let { return it }
@@ -715,7 +744,7 @@ class HybridManifoldGeometryKernel(
             if (welded != null) {
                 val rpcId = "split_${seq.getAndIncrement()}"
                 val payload = ManifoldRpcCodec.encodeSplitByPlaneRequest(rpcId, welded, normal, offsetUnits)
-                val parsed = transport.call(rpcId, payload, rpcTimeoutMs)?.let { ManifoldRpcCodec.parseResponse(it) }
+                val parsed = callTransport(rpcId, payload)
                 if (parsed != null && parsed.ok && parsed.secondaryVertices.isNotEmpty() && parsed.secondaryIndices.isNotEmpty()) {
                     val pos = ManifoldRpcCodec.packCsgDescriptor(
                         parsed.vertices, parsed.indices, resultIdPos, "$baseName (+)", colorHex,
@@ -745,7 +774,7 @@ class HybridManifoldGeometryKernel(
                 val payload = ManifoldRpcCodec.encodeSmoothRefineRequest(
                     rpcId, welded, (subdivisions + 1).coerceIn(2, 4), creaseAngleDeg,
                 )
-                val parsed = transport.call(rpcId, payload, rpcTimeoutMs)?.let { ManifoldRpcCodec.parseResponse(it) }
+                val parsed = callTransport(rpcId, payload)
                 if (parsed != null && parsed.ok) {
                     ManifoldRpcCodec.packCsgDescriptor(parsed.vertices, parsed.indices, resultId, resultName, colorHex)
                         ?.let { return it }
@@ -767,7 +796,7 @@ class HybridManifoldGeometryKernel(
             if (weldedA != null) {
                 val rpcId = "hull_${seq.getAndIncrement()}"
                 val payload = ManifoldRpcCodec.encodeConvexHullRequest(rpcId, weldedA, weldedB)
-                val parsed = transport.call(rpcId, payload, rpcTimeoutMs)?.let { ManifoldRpcCodec.parseResponse(it) }
+                val parsed = callTransport(rpcId, payload)
                 if (parsed != null && parsed.ok) {
                     ManifoldRpcCodec.packCsgDescriptor(parsed.vertices, parsed.indices, resultId, resultName, colorHex)
                         ?.let { return it }

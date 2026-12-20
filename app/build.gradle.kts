@@ -1,5 +1,7 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
 import java.io.File
+import java.time.Duration
+import java.util.zip.ZipFile
 
 plugins {
   alias(libs.plugins.android.application)
@@ -93,9 +95,11 @@ val syncRobolectricSdk = tasks.register<Sync>("syncRobolectricSdk") {
 }
 tasks.withType<Test>().configureEach {
   dependsOn(syncRobolectricSdk)
+  timeout.set(Duration.ofMinutes(15))
   systemProperty("robolectric.offline", "true")
   systemProperty("robolectric.dependency.dir", robolectricSdkDir.get().asFile.absolutePath)
   systemProperty("formia.kernelBridgeScript", rootProject.file("tools/manifold_kernel_bridge.mjs").absolutePath)
+  systemProperty("formia.kernelFixturesFile", rootProject.file("test-fixtures/manifold_kernel_fixtures.json").absolutePath)
 }
 
 abstract class EnsureDebugKeystoreTask : org.gradle.api.DefaultTask() {
@@ -149,6 +153,53 @@ tasks.configureEach {
   if (name == "validateSigningDebug" || name == "packageDebug" || name == "packageDebugAndroidTest") {
     dependsOn(ensureDebugKeystore)
   }
+}
+
+abstract class VerifyKernelAssetsInApkTask : org.gradle.api.DefaultTask() {
+  @get:org.gradle.api.tasks.InputFile
+  abstract val apkFile: org.gradle.api.file.RegularFileProperty
+
+  @get:org.gradle.api.tasks.InputDirectory
+  abstract val assetsDir: org.gradle.api.file.DirectoryProperty
+
+  @get:org.gradle.api.tasks.Input
+  abstract val requiredAssets: org.gradle.api.provider.ListProperty<String>
+
+  @org.gradle.api.tasks.TaskAction
+  fun verify() {
+    val apk = apkFile.get().asFile
+    check(apk.isFile) { "Missing debug APK at ${apk.absolutePath}" }
+    val assetsRoot = assetsDir.get().asFile
+    ZipFile(apk).use { zip ->
+      for (name in requiredAssets.get()) {
+        val entry = zip.getEntry("assets/kernel/$name")
+          ?: error("Debug APK is missing assets/kernel/$name")
+        val packaged = zip.getInputStream(entry).use { it.readBytes() }
+        val source = File(assetsRoot, name).readBytes()
+        check(packaged.contentEquals(source)) {
+          "Packaged assets/kernel/$name does not match the source file"
+        }
+      }
+    }
+  }
+}
+
+val verifyKernelAssetsInDebugApk = tasks.register<VerifyKernelAssetsInApkTask>("verifyKernelAssetsInDebugApk") {
+  group = "verification"
+  description = "Verifies that the debug APK contains the bundled Manifold kernel assets and manifest."
+  dependsOn("assembleDebug")
+  apkFile.set(layout.buildDirectory.file("outputs/apk/debug/app-debug.apk"))
+  assetsDir.set(layout.projectDirectory.dir("src/main/assets/kernel"))
+  requiredAssets.set(
+    listOf(
+      "bridge.html",
+      "kernel_rpc.js",
+      "manifold.js",
+      "manifold.wasm",
+      "LICENSE",
+      "kernel-manifest.json",
+    ),
+  )
 }
 
 // Some unused dependencies are commented out below instead of being removed.
