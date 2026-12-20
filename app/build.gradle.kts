@@ -11,6 +11,8 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
+val formiaTestBuildType = (project.findProperty("formia.testBuildType") as String?) ?: "debug"
+
 android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
@@ -27,7 +29,7 @@ android {
 
   // CI can run the instrumented suite against the minified release build with
   // -Pformia.testBuildType=release. The default stays debug for local runs.
-  testBuildType = (project.findProperty("formia.testBuildType") as String?) ?: "debug"
+  testBuildType = formiaTestBuildType
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
   // and updating Android apps in AI Studio.
@@ -52,7 +54,14 @@ android {
       isCrunchPngs = false
       isMinifyEnabled = true
       isShrinkResources = true
-      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+      val releaseProguardFiles = mutableListOf<Any>(
+        getDefaultProguardFile("proguard-android-optimize.txt"),
+        "proguard-rules.pro",
+      )
+      if (formiaTestBuildType == "release") {
+        releaseProguardFiles += "proguard-rules-instrumentation.pro"
+      }
+      proguardFiles(*releaseProguardFiles.toTypedArray())
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("release")

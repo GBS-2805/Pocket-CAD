@@ -101,13 +101,18 @@ jobs:
           --console=plain
 
       - name: Run Release Kernel Unit Tests
-        run: >-
-          ./gradlew :app:testReleaseUnitTest
-          --tests 'com.example.ManifoldSharedFixturesTest'
-          --tests 'com.example.ManifoldTransportRecoveryTest'
-          --tests 'com.example.ManifoldRealShapesTest'
-          --tests 'com.example.ManifoldBridgeAndOnboardingTest.hybridKernel_*'
-          --console=plain
+        run: |
+          set -o pipefail
+          ./gradlew :app:testReleaseUnitTest -Pformia.testBuildType=release \
+            --tests 'com.example.ManifoldSharedFixturesTest' \
+            --tests 'com.example.ManifoldTransportRecoveryTest' \
+            --tests 'com.example.ManifoldRealShapesTest' \
+            --tests 'com.example.ManifoldBridgeAndOnboardingTest.hybridKernel_*' \
+            --console=plain 2>&1 | tee release-kernel-tests.log
+
+      - name: Report Release Kernel Test Failures
+        if: failure()
+        run: python3 tools/report_test_failures.py release-kernel-tests.log
 
       - name: Upload Release Reports
         if: failure()
@@ -222,6 +227,10 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot
           script: bash -c 'set -o pipefail; ./gradlew :app:connectedDebugAndroidTest --console=plain 2>&1 | tee android-webview-test-${{ matrix.name }}.log'
 
+      - name: Report AndroidTest Failures
+        if: failure()
+        run: python3 tools/report_test_failures.py 'android-webview-test-${{ matrix.name }}.log'
+
       - name: Upload Android Test Reports
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -333,6 +342,10 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot
           script: bash -c 'set -o pipefail; ./gradlew :app:connectedReleaseAndroidTest -Pformia.testBuildType=release --console=plain 2>&1 | tee android-release-webview-test.log'
 
+      - name: Report AndroidTest Failures
+        if: failure()
+        run: python3 tools/report_test_failures.py android-release-webview-test.log
+
       - name: Upload Android Release Test Reports
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -343,6 +356,7 @@ jobs:
             app/build/outputs/androidTest-results
             app/build/outputs/logcat
             android-release-webview-test.log
+            release-kernel-tests.log
           if-no-files-found: ignore
 
   firestore-rules-test:

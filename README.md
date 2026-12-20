@@ -73,11 +73,11 @@ export KEYSTORE_PATH=/absolute/path/to/upload.keystore
 export STORE_PASSWORD=...
 export KEY_PASSWORD=...
 ./gradlew :app:assembleRelease :app:bundleRelease :app:verifyKernelAssetsInReleaseApk :app:verifyKernelAssetsInReleaseAab
-./gradlew :app:testReleaseUnitTest --tests 'com.example.ManifoldSharedFixturesTest' --tests 'com.example.ManifoldTransportRecoveryTest' --tests 'com.example.ManifoldRealShapesTest' --tests 'com.example.ManifoldBridgeAndOnboardingTest.hybridKernel_*'
+./gradlew :app:testReleaseUnitTest -Pformia.testBuildType=release --tests 'com.example.ManifoldSharedFixturesTest' --tests 'com.example.ManifoldTransportRecoveryTest' --tests 'com.example.ManifoldRealShapesTest' --tests 'com.example.ManifoldBridgeAndOnboardingTest.hybridKernel_*'
 ./gradlew :app:connectedReleaseAndroidTest -Pformia.testBuildType=release
 ```
 
-CI generates a temporary keystore on the runner for these release checks, including the release variant kernel tests and a release WebView device test. Debug-variant unit tests cover the full Robolectric Compose UI suite; the release job runs the kernel bridge tests on the R8-minified variant. Release keep rules preserve the app entry points that instrumentation tests call by name. Never commit a keystore or password.
+CI generates a temporary keystore on the runner for these release checks, including the release variant kernel tests and a release WebView device test. Debug-variant unit tests cover the full Robolectric Compose UI suite; the release job runs the kernel bridge tests on the R8-minified variant. `proguard-rules.pro` keeps the app entry points that instrumentation tests call by name. With `-Pformia.testBuildType=release`, `proguard-rules-instrumentation.pro` also keeps shared runtime libraries stable for the minified test APK. Never commit a keystore or password.
 
 ### Android Debug Build
 

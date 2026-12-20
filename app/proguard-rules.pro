@@ -15,6 +15,8 @@
 
 # Instrumentation tests run against the minified release build and reference
 # these app entry points directly by JVM name. Keep the tested API stable.
+-keep class com.example.AppFlowTestHostActivity { *; }
+-keep class com.example.AppFlowTestHostActivity$* { *; }
 -keep class com.example.cad.BooleanOperation { *; }
 -keep class com.example.cad.CadKernelMath { *; }
 -keep class com.example.cad.CadMesh { *; }
@@ -30,6 +32,10 @@
 -keep class com.example.cad.Vec3 { *; }
 -keep class com.example.cad.WebViewManifoldTransport { *; }
 -keep class com.example.data.CadKind { *; }
+-keep class com.example.data.LocalCadDraft { *; }
+-keep class com.example.data.LocalCadDraft$* { *; }
+-keep class com.example.data.CadProjectStore { *; }
+-keep class com.example.data.CadProjectStore$* { *; }
 -keep class com.example.data.CadObjectDescriptor { *; }
 -keep class com.example.data.LocalCadProjectStore { *; }
 -keep class com.example.data.LocalDraftStore { *; }

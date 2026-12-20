@@ -23,6 +23,11 @@
             </intent-filter>
         </activity>
 
+        <!-- In-app host used by instrumentation tests to render the editor with a test-owned ViewModel. -->
+        <activity
+            android:name=".AppFlowTestHostActivity"
+            android:exported="false" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
