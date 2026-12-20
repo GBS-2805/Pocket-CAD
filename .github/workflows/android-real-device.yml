@@ -42,4 +42,4 @@ jobs:
             android-real-device-arm64.log
             app/build/reports/androidTests
             app/build/outputs/androidTest-results
-          if-no-files-found: warning
+          if-no-files-found: warn

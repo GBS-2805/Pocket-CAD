@@ -294,7 +294,7 @@ jobs:
         with:
           name: kernel-perf-${{ matrix.name }}
           path: kernel-perf-${{ matrix.name }}.json
-          if-no-files-found: warning
+          if-no-files-found: warn
 
       - name: Report AndroidTest Failures
         if: failure()
@@ -516,7 +516,7 @@ jobs:
         with:
           name: kernel-perf-release-api34
           path: kernel-perf-release-api34.json
-          if-no-files-found: warning
+          if-no-files-found: warn
 
       - name: Report AndroidTest Failures
         if: failure()
