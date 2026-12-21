@@ -4703,34 +4703,6 @@ class CadEditorViewModel(
         recomputeParametricFeature(objId, reordered)
     }
 
-    fun importMeshFromBytes(fileName: String, bytes: ByteArray) {
-        val state = _uiState.value
-        if (state.isBooleanRunning) return
-        _uiState.update { it.copy(isBooleanRunning = true, importPreview = null) }
-        viewModelScope.launch {
-            val objId = "imp_${System.currentTimeMillis()}"
-            val outcome = withContext(Dispatchers.Default) {
-                MeshImporter.importFromBytes(
-                    fileName = fileName,
-                    bytes = bytes,
-                    objId = objId,
-                )
-            }
-            _uiState.update { it.copy(isBooleanRunning = false) }
-            if (outcome is KernelOpOutcome.Failure) {
-                showMessage(outcome.reason)
-                return@launch
-            }
-            val result = (outcome as KernelOpOutcome.Success).value
-            val status = if (result.isWatertight) "solid" else "open"
-            commitObjectsChange(
-                newObjects = _uiState.value.objects + result.descriptor,
-                newSelectedIds = listOf(result.descriptor.objId),
-                toast = "Imported ${result.formatLabel}: ${result.triangleCount}△ ($status)",
-            )
-        }
-    }
-
     /** Parses a mesh and shows a confirmation preview. The scene is unchanged until confirmed. */
     fun previewImportFromBytes(fileName: String, bytes: ByteArray) {
         val state = _uiState.value
