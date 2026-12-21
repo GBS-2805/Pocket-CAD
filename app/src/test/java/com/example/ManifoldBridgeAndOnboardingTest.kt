@@ -426,11 +426,10 @@ class ManifoldBridgeAndOnboardingTest {
             }
             assertFalse(firstVm.uiState.value.isLoading)
             assertTrue("Expected onboarding dialog to auto-open on first launch", firstVm.uiState.value.showOnboarding)
-            assertFalse("Onboarding must stay unseen until the guide is dismissed", seen)
+            assertTrue("Expected onboarding preference to be marked seen", seen)
 
             firstVm.dismissOnboardingCoach()
             assertFalse(firstVm.uiState.value.showOnboarding)
-            assertTrue("Expected onboarding preference to be marked seen after dismissal", seen)
 
             // Re-opening manually via '?' help button still works
             firstVm.showOnboardingCoach(true)

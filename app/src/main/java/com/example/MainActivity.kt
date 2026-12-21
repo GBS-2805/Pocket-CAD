@@ -46,12 +46,9 @@ import com.example.data.CadProjectRepository
 import com.example.data.CadProjectStore
 import com.example.data.LocalCadProjectStore
 import com.example.data.LocalDraftStore
-import com.example.data.LocalSceneTransfer
-import com.example.data.SharedPrefsLastProjectPreferences
 import com.example.data.SharedPrefsStudioThemePreferences
 import com.example.ui.CadViewportScreen
 import com.example.ui.FrostedIslandSurface
-import com.example.ui.StarterChoiceScreen
 import com.example.ui.theme.FormiaTheme
 import com.example.ui.theme.LocalFormiaPalette
 import com.example.viewmodel.CadEditorViewModel
@@ -110,9 +107,6 @@ fun AppNavigation(
         .collectAsStateWithLifecycle(initialValue = resolvedAuth?.currentUser)
     val user = currentUser
 
-    // Lives above the workspace switch so an upload request survives sign-in.
-    var pendingCloudTransfer by remember { mutableStateOf<LocalSceneTransfer?>(null) }
-
     if (user != null) {
         val label = user.displayName?.takeIf { it.isNotBlank() }
             ?: user.email?.substringBefore("@")
@@ -124,8 +118,6 @@ fun AppNavigation(
                 userLabel = label,
                 isDarkStudio = isDarkStudio,
                 onToggleDarkStudio = onToggleDarkStudio,
-                pendingCloudTransfer = pendingCloudTransfer,
-                onClearPendingCloudTransfer = { pendingCloudTransfer = null },
             )
         }
     } else {
@@ -136,7 +128,6 @@ fun AppNavigation(
                 userLabel = "Local · On-Device",
                 isDarkStudio = isDarkStudio,
                 onToggleDarkStudio = onToggleDarkStudio,
-                onPendingCloudTransferChanged = { pendingCloudTransfer = it },
             )
         }
     }
@@ -149,18 +140,10 @@ private fun SingleScreenWorkbenchHost(
     userLabel: String,
     isDarkStudio: Boolean,
     onToggleDarkStudio: () -> Unit,
-    pendingCloudTransfer: LocalSceneTransfer? = null,
-    onClearPendingCloudTransfer: () -> Unit = {},
-    onPendingCloudTransferChanged: (LocalSceneTransfer?) -> Unit = {},
 ) {
     val palette = LocalFormiaPalette.current
-    val context = LocalContext.current
-    val lastProjectPrefs = remember(context) { SharedPrefsLastProjectPreferences(context) }
-    val workspaceKey = "${if (isCloudMode) "cloud" else "local"}_$currentUserId"
     var activeProjectId by rememberSaveable(isCloudMode, currentUserId) { mutableStateOf<String?>(null) }
-    var autoImportOnOpen by rememberSaveable(isCloudMode, currentUserId) { mutableStateOf(false) }
-    var transferImportInProgress by remember { mutableStateOf(false) }
-    var transferNotice by remember { mutableStateOf<String?>(null) }
+    var autoCreatedStarter by rememberSaveable(isCloudMode, currentUserId) { mutableStateOf(false) }
 
     val projectsViewModel: ProjectsViewModel = viewModel(
         key = "projects_${isCloudMode}_$currentUserId",
@@ -184,50 +167,22 @@ private fun SingleScreenWorkbenchHost(
     )
 
     val projectsState by projectsViewModel.projectsState.collectAsStateWithLifecycle()
-    val isCreating by projectsViewModel.isCreating.collectAsStateWithLifecycle()
-    val statusMessage by projectsViewModel.statusMessage.collectAsStateWithLifecycle()
 
-    LaunchedEffect(activeProjectId, workspaceKey) {
-        val id = activeProjectId
-        if (id != null) lastProjectPrefs.setLastProjectId(workspaceKey, id)
-    }
-
-    LaunchedEffect(activeProjectId) {
-        if (activeProjectId == null) projectsViewModel.clearStatusMessage()
-    }
-
-    // Import a local scene into cloud only after sign-in, when the cloud user id exists.
-    LaunchedEffect(projectsState, pendingCloudTransfer, isCloudMode) {
-        if (!isCloudMode) return@LaunchedEffect
-        val transfer = pendingCloudTransfer ?: return@LaunchedEffect
-        val state = projectsState
-        if (state !is UiState.Success || transferImportInProgress) return@LaunchedEffect
-        transferImportInProgress = true
-        projectsViewModel.importLocalScene(transfer) { result ->
-            transferImportInProgress = false
-            onClearPendingCloudTransfer()
-            result.onSuccess { createdId ->
-                activeProjectId = createdId
-                transferNotice = "Uploaded \"${transfer.name}\" to cloud. The local copy stays on this device."
-            }.onFailure { err ->
-                transferNotice = "Upload failed: ${err.localizedMessage ?: "Could not save to cloud"}. " +
-                    "Your scene stays on this device."
-            }
-        }
-    }
-
-    // Open the last used scene, or let the user choose how to start an empty workspace.
-    LaunchedEffect(projectsState, pendingCloudTransfer, transferImportInProgress) {
+    // Ensure the single workbench screen always opens directly into an active CAD scene.
+    LaunchedEffect(projectsState) {
         when (val state = projectsState) {
             is UiState.Success -> {
                 val list = state.data
                 val validIds = list.mapTo(HashSet(list.size)) { it.id }
                 val currentId = activeProjectId
                 if (currentId == null || currentId !in validIds) {
-                    if (pendingCloudTransfer != null || transferImportInProgress) return@LaunchedEffect
                     if (list.isNotEmpty()) {
-                        val storedId = lastProjectPrefs.getLastProjectId(workspaceKey)
-                        activeProjectId = if (storedId != null && storedId in validIds) storedId else list.first().id
+                        activeProjectId = list.first().id
+                    } else if (!autoCreatedStarter) {
+                        autoCreatedStarter = true
+                        projectsViewModel.createStarterProject { createdId ->
+                            activeProjectId = createdId
+                        }
                     }
                 }
             }
@@ -237,7 +192,6 @@ private fun SingleScreenWorkbenchHost(
 
     val projectId = activeProjectId
     if (projectId == null) {
-        val importingTransfer = isCloudMode && (pendingCloudTransfer != null || transferImportInProgress)
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
@@ -272,40 +226,38 @@ private fun SingleScreenWorkbenchHost(
                         }
                     }
                 }
-                is UiState.Success -> {
-                    if (state.data.isEmpty() && !importingTransfer) {
-                        StarterChoiceScreen(
-                            isCreating = isCreating,
-                            errorMessage = transferNotice ?: statusMessage,
-                            onBlank = {
-                                projectsViewModel.createBlankProject("Untitled Scene") { createdId ->
-                                    activeProjectId = createdId
-                                }
-                            },
-                            onSample = {
-                                projectsViewModel.createStarterProject { createdId ->
-                                    activeProjectId = createdId
-                                }
-                            },
-                            onImport = {
-                                projectsViewModel.createBlankProject("Imported Model") { createdId ->
-                                    autoImportOnOpen = true
-                                    activeProjectId = createdId
-                                }
-                            },
-                        )
-                    } else {
-                        WorkspaceLoadingCard(
-                            palette = palette,
-                            label = if (importingTransfer) "UPLOADING SCENE…" else "INITIALIZING VIEWFINDER…",
-                        )
-                    }
-                }
                 else -> {
-                    WorkspaceLoadingCard(
-                        palette = palette,
-                        label = if (importingTransfer) "UPLOADING SCENE…" else "INITIALIZING VIEWFINDER…",
-                    )
+                    FrostedIslandSurface(cornerRadius = 18.dp, elevated = true) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(horizontal = 28.dp, vertical = 22.dp),
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = palette.accentLime,
+                            ) {
+                                Text(
+                                    text = "01 — FORMIA",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.onAccentLime,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(14.dp))
+                            CircularProgressIndicator(
+                                color = palette.inkPrimary,
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.size(26.dp),
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = "INITIALIZING VIEWFINDER…",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.inkSecondary,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -341,49 +293,6 @@ private fun SingleScreenWorkbenchHost(
                 isDarkStudio = isDarkStudio,
                 onToggleDarkStudio = onToggleDarkStudio,
                 onSelectProject = { nextId -> activeProjectId = nextId },
-                autoStartImport = autoImportOnOpen,
-                onAutoStartImportConsumed = { autoImportOnOpen = false },
-                transferNotice = transferNotice,
-                onTransferNoticeShown = { transferNotice = null },
-                onPendingCloudTransferChanged = onPendingCloudTransferChanged,
-            )
-        }
-    }
-}
-
-@Composable
-private fun WorkspaceLoadingCard(
-    palette: com.example.ui.theme.FormiaStudioPalette,
-    label: String,
-) {
-    FrostedIslandSurface(cornerRadius = 18.dp, elevated = true) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(horizontal = 28.dp, vertical = 22.dp),
-        ) {
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = palette.accentLime,
-            ) {
-                Text(
-                    text = "01 — FORMIA",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = palette.onAccentLime,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                )
-            }
-            Spacer(modifier = Modifier.height(14.dp))
-            CircularProgressIndicator(
-                color = palette.inkPrimary,
-                strokeWidth = 2.5.dp,
-                modifier = Modifier.size(26.dp),
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = palette.inkSecondary,
             )
         }
     }

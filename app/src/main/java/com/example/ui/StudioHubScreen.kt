@@ -20,14 +20,10 @@ import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -60,15 +56,12 @@ import com.example.auth.signOut
 import com.example.cad.ExportFormat
 import com.example.cad.KernelMeshDiagnostics
 import com.example.data.CadProject
-import com.example.data.LocalSceneTransfer
-import com.example.data.MatcapCategory
 import com.example.data.StarterScenes
 import com.example.ui.theme.AxisGreen
 import com.example.ui.theme.LocalFormiaPalette
 import com.example.ui.theme.SignalCoral
 import com.example.ui.theme.SignalLime
 import com.example.viewmodel.CadTool
-import com.example.viewmodel.CloudSyncStatus
 import com.example.viewmodel.ProjectsViewModel
 import com.example.viewmodel.UiState
 import kotlin.math.ceil
@@ -100,10 +93,6 @@ fun StudioDeckContent(
     onJumpToTool: (CadTool) -> Unit,
     onImportMesh: () -> Unit = {},
     brepStatus: String = "",
-    syncStatus: CloudSyncStatus = CloudSyncStatus.LOCAL_SAVED,
-    onSaveNow: () -> Unit = {},
-    localSceneTransfer: LocalSceneTransfer? = null,
-    onPendingCloudTransferChanged: (LocalSceneTransfer?) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalFormiaPalette.current
@@ -151,10 +140,6 @@ fun StudioDeckContent(
                 StudioSubTab.CLOUD -> CloudAccountSection(
                     isCloudMode = isCloudMode,
                     userLabel = userLabel,
-                    syncStatus = syncStatus,
-                    onSaveNow = onSaveNow,
-                    localSceneTransfer = localSceneTransfer,
-                    onPendingCloudTransferChanged = onPendingCloudTransferChanged,
                 )
                 StudioSubTab.GUIDE -> GuideAndCreditsSection(
                     onJumpToTool = onJumpToTool,
@@ -165,7 +150,7 @@ fun StudioDeckContent(
 }
 
 @Composable
-internal fun ScenesManagerSection(
+private fun ScenesManagerSection(
     viewModel: ProjectsViewModel,
     activeProjectId: String,
     onSelectProject: (String) -> Unit,
@@ -177,8 +162,7 @@ internal fun ScenesManagerSection(
     var scenePage by remember { mutableIntStateOf(0) }
     var samplePage by remember { mutableIntStateOf(0) }
     var renameTarget by remember { mutableStateOf<CadProject?>(null) }
-    var deleteTarget by remember { mutableStateOf<CadProject?>(null) }
-    var menuProjectId by remember { mutableStateOf<String?>(null) }
+    var deleteConfirmId by remember { mutableStateOf<String?>(null) }
 
     Column(
         verticalArrangement = Arrangement.spacedBy(5.dp),
@@ -315,9 +299,9 @@ internal fun ScenesManagerSection(
                     ) {
                         shown.forEach { project ->
                             val isActive = project.id == activeProjectId
+                            val awaitingDelete = deleteConfirmId == project.id
                             val fg = if (isActive) palette.onAccentLime else palette.inkPrimary
-                            val subFg = if (isActive) palette.onAccentLime.copy(alpha = 0.80f) else palette.inkSecondary
-                            val edited = formatSceneEditedLabel(project.updatedAt?.toDate()?.time)
+                            val subFg = if (isActive) palette.onAccentLime.copy(alpha = 0.78f) else palette.inkSecondary
                             Surface(
                                 shape = RoundedCornerShape(11.dp),
                                 color = if (isActive) SignalLime else palette.glassCard,
@@ -326,17 +310,15 @@ internal fun ScenesManagerSection(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(11.dp))
                                     .clickable {
-                                        menuProjectId = null
+                                        deleteConfirmId = null
                                         onSelectProject(project.id)
                                     }
                                     .testTag("project_card_${project.id}"),
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(start = 7.dp, end = 2.dp, top = 5.dp, bottom = 5.dp),
+                                    modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                                 ) {
-                                    SceneThumbnail(project = project, isActive = isActive)
-                                    Spacer(modifier = Modifier.width(8.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = project.name.uppercase(),
@@ -352,61 +334,34 @@ internal fun ScenesManagerSection(
                                             style = MaterialTheme.typography.labelSmall,
                                             color = subFg,
                                             maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            text = edited,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = subFg,
-                                            maxLines = 1,
-                                            modifier = Modifier.testTag("project_edited_${project.id}"),
                                         )
                                     }
-                                    Box {
-                                        IconButton(
+                                    IconButton(
+                                        onClick = { renameTarget = project },
+                                    ) {
+                                        Icon(Icons.Rounded.DriveFileRenameOutline, "Rename scene", tint = fg, modifier = Modifier.size(18.dp))
+                                    }
+                                    IconButton(
+                                        onClick = { viewModel.duplicateProject(project) },
+                                    ) {
+                                        Icon(Icons.Rounded.ContentCopy, "Duplicate scene", tint = fg, modifier = Modifier.size(18.dp))
+                                    }
+                                    if (awaitingDelete) {
+                                        HardwareSegmentChip(
+                                            label = "CONFIRM",
+                                            selected = true,
+                                            activeFill = SignalCoral,
+                                            tag = "confirm_delete_project_button",
                                             onClick = {
-                                                menuProjectId = if (menuProjectId == project.id) null else project.id
+                                                deleteConfirmId = null
+                                                viewModel.deleteProject(project)
                                             },
-                                            modifier = Modifier.testTag("project_more_${project.id}"),
+                                        )
+                                    } else {
+                                        IconButton(
+                                            onClick = { deleteConfirmId = project.id },
                                         ) {
-                                            Icon(
-                                                Icons.Rounded.MoreVert,
-                                                contentDescription = "Scene actions for ${project.name}",
-                                                tint = fg,
-                                                modifier = Modifier.size(20.dp),
-                                            )
-                                        }
-                                        DropdownMenu(
-                                            expanded = menuProjectId == project.id,
-                                            onDismissRequest = { menuProjectId = null },
-                                        ) {
-                                            DropdownMenuItem(
-                                                text = { Text("Rename") },
-                                                leadingIcon = { Icon(Icons.Rounded.DriveFileRenameOutline, null) },
-                                                modifier = Modifier.testTag("project_rename_${project.id}"),
-                                                onClick = {
-                                                    menuProjectId = null
-                                                    renameTarget = project
-                                                },
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text("Duplicate") },
-                                                leadingIcon = { Icon(Icons.Rounded.ContentCopy, null) },
-                                                modifier = Modifier.testTag("project_duplicate_${project.id}"),
-                                                onClick = {
-                                                    menuProjectId = null
-                                                    viewModel.duplicateProject(project)
-                                                },
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text("Delete", color = SignalCoral) },
-                                                leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = SignalCoral) },
-                                                modifier = Modifier.testTag("project_delete_${project.id}"),
-                                                onClick = {
-                                                    menuProjectId = null
-                                                    deleteTarget = project
-                                                },
-                                            )
+                                            Icon(Icons.Rounded.DeleteOutline, "Delete scene", tint = if (isActive) fg else SignalCoral, modifier = Modifier.size(18.dp))
                                         }
                                     }
                                 }
@@ -457,89 +412,12 @@ internal fun ScenesManagerSection(
             },
         )
     }
-
-    deleteTarget?.let { target ->
-        AlertDialog(
-            onDismissRequest = { deleteTarget = null },
-            containerColor = palette.glassCard,
-            title = { Text("Delete scene?", color = palette.inkPrimary) },
-            text = {
-                Text(
-                    text = "Delete \"${target.name}\" from this workspace? This cannot be undone.",
-                    color = palette.inkSecondary,
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        deleteTarget = null
-                        viewModel.deleteProject(target)
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = SignalCoral, contentColor = palette.inkPrimary),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.testTag("confirm_delete_project_button"),
-                ) {
-                    Text("Delete", fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleteTarget = null }) { Text("Cancel") }
-            },
-        )
-    }
-}
-
-@Composable
-private fun SceneThumbnail(project: CadProject, isActive: Boolean) {
-    val palette = LocalFormiaPalette.current
-    val preset = project.parsedMatcapPreset()
-    val tint = when (preset.category) {
-        MatcapCategory.METALLIC -> palette.accentPeriwinkle
-        MatcapCategory.CLAY -> SignalCoral
-        MatcapCategory.RUBBER -> palette.inkSecondary
-        MatcapCategory.CERAMIC -> AxisGreen
-    }
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = tint.copy(alpha = if (isActive) 0.22f else 0.14f),
-        border = BorderStroke(1.dp, tint.copy(alpha = 0.55f)),
-        modifier = Modifier
-            .size(44.dp)
-            .testTag("project_thumbnail_${project.id}"),
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = Icons.Rounded.ViewInAr,
-                contentDescription = "Material finish icon: ${preset.label}",
-                tint = if (isActive) palette.onAccentLime else tint,
-                modifier = Modifier.size(24.dp),
-            )
-        }
-    }
-}
-
-fun formatSceneEditedLabel(
-    updatedAtMs: Long?,
-    nowMs: Long = System.currentTimeMillis(),
-): String {
-    if (updatedAtMs == null) return "EDITED NEW"
-    val minutes = ((nowMs - updatedAtMs).coerceAtLeast(0L)) / 60_000L
-    return when {
-        minutes < 1L -> "EDITED JUST NOW"
-        minutes < 60L -> "EDITED ${minutes}M AGO"
-        minutes < 1440L -> "EDITED ${minutes / 60L}H AGO"
-        else -> "EDITED ${minutes / 1440L}D AGO"
-    }
 }
 
 @Composable
 private fun CloudAccountSection(
     isCloudMode: Boolean,
     userLabel: String,
-    syncStatus: CloudSyncStatus,
-    onSaveNow: () -> Unit,
-    localSceneTransfer: LocalSceneTransfer?,
-    onPendingCloudTransferChanged: (LocalSceneTransfer?) -> Unit,
 ) {
     val palette = LocalFormiaPalette.current
     val context = LocalContext.current
@@ -548,46 +426,6 @@ private fun CloudAccountSection(
     val signInConfigured = remember(context) { isGoogleSignInConfigured(context) }
     var isSigningIn by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
-    var showSignInChoice by remember { mutableStateOf(false) }
-    var showSignOutGuard by remember { mutableStateOf(false) }
-    var signOutAfterSave by remember { mutableStateOf(false) }
-    var signOutError by remember { mutableStateOf<String?>(null) }
-
-    val startSignIn: () -> Unit = {
-        errorMessage = null
-        isSigningIn = true
-        onGoogleSignInClicked(
-            context = context,
-            credentialManager = credentialManager,
-            onAuthSuccess = { isSigningIn = false },
-            onAuthError = { msg ->
-                isSigningIn = false
-                errorMessage = msg
-                onPendingCloudTransferChanged(null)
-            },
-            scope = scope,
-            onAuthCancelled = {
-                isSigningIn = false
-                onPendingCloudTransferChanged(null)
-            },
-        )
-    }
-
-    LaunchedEffect(syncStatus, signOutAfterSave) {
-        if (!signOutAfterSave) return@LaunchedEffect
-        when (syncStatus) {
-            CloudSyncStatus.SYNCED, CloudSyncStatus.LOCAL_SAVED -> {
-                signOutAfterSave = false
-                showSignOutGuard = false
-                signOut(credentialManager, scope)
-            }
-            CloudSyncStatus.ERROR -> {
-                signOutAfterSave = false
-                signOutError = "Save failed. Your cloud scene was not saved."
-            }
-            else -> Unit
-        }
-    }
 
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -645,17 +483,7 @@ private fun CloudAccountSection(
 
             if (isCloudMode) {
                 OutlinedButton(
-                    onClick = {
-                        signOutError = null
-                        if (syncStatus == CloudSyncStatus.DIRTY ||
-                            syncStatus == CloudSyncStatus.SAVING ||
-                            syncStatus == CloudSyncStatus.ERROR
-                        ) {
-                            showSignOutGuard = true
-                        } else {
-                            signOut(credentialManager, scope)
-                        }
-                    },
+                    onClick = { signOut(credentialManager, scope) },
                     shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, palette.hairline),
                     modifier = Modifier
@@ -671,12 +499,18 @@ private fun CloudAccountSection(
                 Button(
                     onClick = {
                         errorMessage = null
-                        if (localSceneTransfer != null && localSceneTransfer.objects.isNotEmpty()) {
-                            showSignInChoice = true
-                        } else {
-                            onPendingCloudTransferChanged(null)
-                            startSignIn()
-                        }
+                        isSigningIn = true
+                        onGoogleSignInClicked(
+                            context = context,
+                            credentialManager = credentialManager,
+                            onAuthSuccess = { isSigningIn = false },
+                            onAuthError = { msg ->
+                                isSigningIn = false
+                                errorMessage = msg
+                            },
+                            scope = scope,
+                            onAuthCancelled = { isSigningIn = false },
+                        )
                     },
                     enabled = signInConfigured && !isSigningIn,
                     colors = ButtonDefaults.buttonColors(containerColor = SignalLime, contentColor = palette.onAccentLime),
@@ -700,45 +534,6 @@ private fun CloudAccountSection(
                 }
             }
         }
-    }
-
-    if (showSignInChoice && localSceneTransfer != null) {
-        SignInChoiceDialog(
-            sceneName = localSceneTransfer.name,
-            onUploadAndSignIn = {
-                showSignInChoice = false
-                onPendingCloudTransferChanged(localSceneTransfer)
-                startSignIn()
-            },
-            onStartInCloud = {
-                showSignInChoice = false
-                onPendingCloudTransferChanged(null)
-                startSignIn()
-            },
-            onKeepLocal = { showSignInChoice = false },
-        )
-    }
-
-    if (showSignOutGuard) {
-        SignOutGuardDialog(
-            isSaving = signOutAfterSave || syncStatus == CloudSyncStatus.SAVING,
-            errorMessage = signOutError,
-            onSaveAndSignOut = {
-                signOutError = null
-                signOutAfterSave = true
-                onSaveNow()
-            },
-            onSignOutAnyway = {
-                signOutAfterSave = false
-                showSignOutGuard = false
-                signOut(credentialManager, scope)
-            },
-            onStay = {
-                signOutAfterSave = false
-                showSignOutGuard = false
-                signOutError = null
-            },
-        )
     }
 }
 

@@ -5,7 +5,6 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
@@ -21,7 +20,6 @@ import com.example.data.CadKind
 import com.example.data.CadObjectDescriptor
 import com.example.data.LocalCadProjectStore
 import com.example.data.LocalDraftStore
-import com.example.data.OnboardingPreferences
 import com.example.ui.CadViewportScreen
 import com.example.ui.theme.FormiaTheme
 import com.example.viewmodel.CadEditorViewModel
@@ -49,31 +47,6 @@ class AppFlowManifoldInstrumentedTest {
     @get:Rule
     val composeRule = createEmptyComposeRule()
 
-    private val seenOnboarding = object : OnboardingPreferences {
-        override fun hasSeenOnboarding(): Boolean = true
-        override fun markOnboardingSeen() = Unit
-    }
-
-    private fun markOnboardingSeen(context: Context) {
-        context.getSharedPreferences("formia_studio_prefs", Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean("has_seen_viewport_onboarding", true)
-            .commit()
-    }
-
-    private fun enterEditorFromStarterIfNeeded() {
-        composeRule.waitUntil(60_000) {
-            composeRule.onAllNodesWithTag("frost_top_capsule").fetchSemanticsNodes().isNotEmpty() ||
-                composeRule.onAllNodesWithTag("starter_choice_screen").fetchSemanticsNodes().isNotEmpty()
-        }
-        if (composeRule.onAllNodesWithTag("starter_choice_screen").fetchSemanticsNodes().isNotEmpty()) {
-            composeRule.onNodeWithTag("starter_choice_blank").performClick()
-        }
-        composeRule.waitUntil(60_000) {
-            composeRule.onAllNodesWithTag("frost_top_capsule").fetchSemanticsNodes().isNotEmpty()
-        }
-    }
-
     private fun createEditor(
         repository: LocalCadProjectStore,
         draftStore: LocalDraftStore,
@@ -88,7 +61,6 @@ class AppFlowManifoldInstrumentedTest {
                     currentUserId = LocalCadProjectStore.LOCAL_USER_ID,
                     projectId = projectId,
                     localDraftStore = draftStore,
-                    onboardingPreferences = seenOnboarding,
                 ) as T
         }
         val viewModel = ViewModelProvider(viewModelStore, factory)[CadEditorViewModel::class.java]
@@ -247,41 +219,13 @@ class AppFlowManifoldInstrumentedTest {
         }
     }
 
-    @Test(timeout = 180_000)
-    fun mainActivity_firstLaunchShowsPhoneGuideFromStarterChoice() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        context.getSharedPreferences("formia_studio_prefs", Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean("has_seen_viewport_onboarding", false)
-            .commit()
-        File(context.filesDir, "cad_drafts").deleteRecursively()
-        val scenario = ActivityScenario.launch(MainActivity::class.java)
-        try {
-            composeRule.waitUntil(60_000) {
-                composeRule.onAllNodesWithTag("starter_choice_screen").fetchSemanticsNodes().isNotEmpty()
-            }
-            composeRule.onNodeWithTag("starter_choice_blank").performClick()
-            composeRule.waitUntil(60_000) {
-                composeRule.onAllNodesWithTag("onboarding_coach").fetchSemanticsNodes().isNotEmpty()
-            }
-            composeRule.onNodeWithText("Orbit the model").assertIsDisplayed()
-            composeRule.onNodeWithTag("onboarding_skip_button").performClick()
-            composeRule.waitUntil(60_000) {
-                composeRule.onAllNodesWithTag("onboarding_coach").fetchSemanticsNodes().isEmpty()
-            }
-            composeRule.onNodeWithTag("scene_title_pill").assertIsDisplayed()
-        } finally {
-            scenario.close()
-        }
-    }
-
     @Test(timeout = 120_000)
     fun mainActivity_opensLocalEditorScreen() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        markOnboardingSeen(context)
         val scenario = ActivityScenario.launch(MainActivity::class.java)
         try {
-            enterEditorFromStarterIfNeeded()
+            composeRule.waitUntil(60_000) {
+                composeRule.onAllNodesWithTag("frost_top_capsule").fetchSemanticsNodes().isNotEmpty()
+            }
             composeRule.onNodeWithTag("scene_title_pill").assertIsDisplayed()
             composeRule.onNodeWithTag("top_export_button").assertIsDisplayed()
             composeRule.onNodeWithTag("hud_active_engine").assertIsDisplayed()
@@ -292,11 +236,8 @@ class AppFlowManifoldInstrumentedTest {
 
     @Test(timeout = 120_000)
     fun mainActivity_survivesBackgroundForegroundRoundTrip() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        markOnboardingSeen(context)
         val scenario = ActivityScenario.launch(MainActivity::class.java)
         try {
-            enterEditorFromStarterIfNeeded()
             composeRule.waitUntil(60_000) {
                 composeRule.onAllNodesWithTag("hud_active_engine").fetchSemanticsNodes().isNotEmpty()
             }

@@ -8,7 +8,6 @@ import com.example.data.CadProject
 import com.example.data.CadProjectStore
 import com.example.data.CuratedSampleTemplate
 import com.example.data.LocalDraftStore
-import com.example.data.LocalSceneTransfer
 import com.example.data.MatcapPreset
 import com.example.data.ShadingMode
 import com.example.data.StarterScenes
@@ -95,49 +94,6 @@ class ProjectsViewModel(
         )
     }
 
-    fun createImportedProject(
-        fileName: String,
-        objects: List<CadObjectDescriptor>,
-        onOpened: (String) -> Unit,
-    ) {
-        val baseName = fileName.substringBeforeLast('.').trim().ifBlank { "Imported Mesh" }
-        createProjectInternal(
-            name = baseName.take(80),
-            objects = objects,
-            onOpened = onOpened,
-        )
-    }
-
-    /** Creates a cloud copy of the local scene after sign-in. */
-    fun importLocalScene(
-        transfer: LocalSceneTransfer,
-        onFinished: (Result<String>) -> Unit,
-    ) {
-        if (_isCreating.value) {
-            onFinished(Result.failure(IllegalStateException("Another scene is being created")))
-            return
-        }
-        _isCreating.value = true
-        _statusMessage.value = null
-        viewModelScope.launch {
-            val result = repository.createProject(
-                userId = currentUserId,
-                name = transfer.name.trim().take(80).ifBlank { "Imported Scene" },
-                shadingMode = transfer.shadingMode,
-                matcapPreset = transfer.matcapPreset,
-                gridSnap = transfer.gridSnap,
-                orthographic = transfer.orthographic,
-                objects = transfer.objects,
-            )
-            _isCreating.value = false
-            if (result.isFailure) {
-                _statusMessage.value = result.exceptionOrNull()?.localizedMessage
-                    ?: "Could not upload scene"
-            }
-            onFinished(result)
-        }
-    }
-
     private fun createProjectInternal(
         name: String,
         matcapPreset: MatcapPreset = MatcapPreset.TITANIUM,
@@ -146,7 +102,6 @@ class ProjectsViewModel(
     ) {
         if (_isCreating.value) return
         _isCreating.value = true
-        _statusMessage.value = null
         viewModelScope.launch {
             val result = repository.createProject(
                 userId = currentUserId,

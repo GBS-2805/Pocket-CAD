@@ -1,6 +1,5 @@
 package com.example.ui
 
-import android.app.Activity
 import android.content.Intent
 import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
@@ -132,7 +131,6 @@ import com.example.cad.MeshImporter
 import com.example.cad.SceneHierarchy
 import com.example.cad.Vec3
 import com.example.data.CadKind
-import com.example.data.LocalSceneTransfer
 import com.example.ui.theme.AxisRed
 import com.example.ui.theme.LocalFormiaPalette
 import com.example.ui.theme.SignalCoral
@@ -159,11 +157,6 @@ fun CadViewportScreen(
     isDarkStudio: Boolean = false,
     onToggleDarkStudio: () -> Unit = {},
     onSelectProject: (String) -> Unit,
-    autoStartImport: Boolean = false,
-    onAutoStartImportConsumed: () -> Unit = {},
-    transferNotice: String? = null,
-    onTransferNoticeShown: () -> Unit = {},
-    onPendingCloudTransferChanged: (LocalSceneTransfer?) -> Unit = {},
 ) {
     val context = LocalContext.current
     val palette = LocalFormiaPalette.current
@@ -193,8 +186,6 @@ fun CadViewportScreen(
     var showConstraintSheet by remember { mutableStateOf(false) }
     var timelineExpanded by remember { mutableStateOf(false) }
     var pendingExportFormat by remember { mutableStateOf<ExportFormat?>(null) }
-    var completedExport by remember { mutableStateOf<CompletedExport?>(null) }
-    var showSyncStatusDialog by remember { mutableStateOf(false) }
     var shaderError by remember { mutableStateOf<String?>(null) }
 
     var viewportSize by remember { mutableStateOf(IntSize(1, 1)) }
@@ -204,7 +195,6 @@ fun CadViewportScreen(
 
     BackHandler(
         enabled = showRenameProject ||
-            showSyncStatusDialog ||
             numericRequest != null ||
             editingDimPill != null ||
             showOffsetDialog ||
@@ -225,7 +215,6 @@ fun CadViewportScreen(
             timelineExpanded -> timelineExpanded = false
             numericRequest != null -> numericRequest = null
             showRenameProject -> showRenameProject = false
-            showSyncStatusDialog -> showSyncStatusDialog = false
             activePopover != ActiveFrostPopover.NONE -> activePopover = ActiveFrostPopover.NONE
             phoneDrawerExpanded -> phoneDrawerExpanded = false
             uiState.activeTool != CadTool.SELECT -> viewModel.setActiveTool(CadTool.SELECT)
@@ -247,20 +236,12 @@ fun CadViewportScreen(
         }
     }
 
-    LaunchedEffect(transferNotice) {
-        if (!transferNotice.isNullOrBlank()) {
-            viewModel.showMessage(transferNotice)
-            onTransferNoticeShown()
-        }
-    }
-
     val createDocLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        val fmt = pendingExportFormat
+        contract = ActivityResultContracts.CreateDocument("*/*"),
+    ) { uri ->
+        val fmt = pendingExportFormat ?: ExportFormat.STL_BINARY
         pendingExportFormat = null
-        val uri = result.data?.data
-        if (result.resultCode == Activity.RESULT_OK && fmt != null && uri != null) {
+        if (uri != null) {
             val bytes = viewModel.generateExportBytes(fmt)
             runCatching {
                 val stream = context.contentResolver.openOutputStream(uri)
@@ -270,14 +251,6 @@ fun CadViewportScreen(
                     out.flush()
                 }
             }.onSuccess {
-                val slug = uiState.projectName.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
-                    .ifBlank { "formia_model" }
-                completedExport = CompletedExport(
-                    format = fmt,
-                    uri = uri,
-                    byteCount = bytes.size,
-                    fileName = "$slug.${fmt.extension}",
-                )
                 viewModel.showMessage("Exported ${fmt.label} (${bytes.size} bytes)")
             }.onFailure { err ->
                 viewModel.showMessage("Export failed: ${err.localizedMessage ?: "Unable to write file"}")
@@ -289,15 +262,7 @@ fun CadViewportScreen(
         pendingExportFormat = format
         val slug = uiState.projectName.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
             .ifBlank { "formia_model" }
-        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = format.mimeType
-            putExtra(Intent.EXTRA_TITLE, "$slug.${format.extension}")
-        }
-        runCatching { createDocLauncher.launch(intent) }.onFailure { err ->
-            pendingExportFormat = null
-            viewModel.showMessage("Export failed: ${err.localizedMessage ?: "No file picker available"}")
-        }
+        createDocLauncher.launch("$slug.${format.extension}")
     }
 
     val openDocLauncher = rememberLauncherForActivityResult(
@@ -333,7 +298,7 @@ fun CadViewportScreen(
                     }
                     out.toByteArray()
                 }
-                viewModel.previewImportFromBytes(displayName, bytes)
+                viewModel.importMeshFromBytes(displayName, bytes)
                 activePopover = ActiveFrostPopover.NONE
             }.onFailure { err ->
                 viewModel.showMessage("Import failed: ${err.localizedMessage ?: "Unable to read file"}")
@@ -342,39 +307,7 @@ fun CadViewportScreen(
     }
 
     val startImportMesh: () -> Unit = {
-        runCatching {
-            openDocLauncher.launch(arrayOf(
-                "model/stl",
-                "application/sla",
-                "model/obj",
-                "application/vnd.ms-package.3dmanufacturing-3dmodel+xml",
-                "text/plain",
-                "application/octet-stream",
-            ))
-        }.onFailure { err ->
-            viewModel.showMessage("Import failed: ${err.localizedMessage ?: "No file picker available"}")
-        }
-    }
-
-    LaunchedEffect(autoStartImport, uiState.isLoading) {
-        if (autoStartImport && !uiState.isLoading && uiState.loadError == null) {
-            onAutoStartImportConsumed()
-            startImportMesh()
-        }
-    }
-
-    val shareExportUri: (android.net.Uri, ExportFormat) -> Unit = { uri, format ->
-        runCatching {
-            val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                type = format.mimeType
-                putExtra(Intent.EXTRA_SUBJECT, "${uiState.projectName}.${format.extension}")
-                putExtra(Intent.EXTRA_STREAM, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            context.startActivity(Intent.createChooser(sendIntent, "Share ${format.label}"))
-        }.onFailure { err ->
-            viewModel.showMessage("Share failed: ${err.localizedMessage ?: "Unable to prepare export"}")
-        }
+        openDocLauncher.launch(arrayOf("*/*"))
     }
 
     val startShareFile: (ExportFormat) -> Unit = { format ->
@@ -389,21 +322,22 @@ fun CadViewportScreen(
                 "${context.packageName}.fileprovider",
                 exportFile,
             )
-            shareExportUri(streamUri, format)
-        }.onFailure { err ->
-            viewModel.showMessage("Share failed: ${err.localizedMessage ?: "Unable to prepare export"}")
-        }
-    }
-
-    val openCompletedExport: (CompletedExport) -> Unit = { artifact ->
-        runCatching {
-            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(artifact.uri, artifact.format.mimeType)
+            val mimeType = when (format) {
+                ExportFormat.STL_BINARY, ExportFormat.STL_ASCII -> "model/stl"
+                ExportFormat.OBJ -> "text/plain"
+                ExportFormat.THREE_MF -> "application/vnd.ms-package.3dmanufacturing-3dmodel+xml"
+                ExportFormat.GLB -> "model/gltf-binary"
+                ExportFormat.STEP -> "application/step"
+            }
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = mimeType
+                putExtra(Intent.EXTRA_SUBJECT, "${uiState.projectName}.${format.extension}")
+                putExtra(Intent.EXTRA_STREAM, streamUri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            context.startActivity(viewIntent)
-        }.onFailure {
-            viewModel.showMessage("No app can open this file. Try Share instead.")
+            context.startActivity(Intent.createChooser(sendIntent, "Share ${format.label}"))
+        }.onFailure { err ->
+            viewModel.showMessage("Share failed: ${err.localizedMessage ?: "Unable to prepare export"}")
         }
     }
 
@@ -1159,7 +1093,6 @@ fun CadViewportScreen(
                         onRenameClick = { showRenameProject = true },
                         onToggleExport = { openStudioTab(StudioSubTab.EXPORT, ActiveFrostPopover.EXPORT) },
                         onToggleMenu = { togglePopover(ActiveFrostPopover.MENU) },
-                        onSyncClick = { showSyncStatusDialog = true },
                     )
 
                     ViewportManufacturabilityHud(
@@ -1563,19 +1496,6 @@ fun CadViewportScreen(
                                                 onShareFile = startShareFile,
                                                 onJumpToTool = jumpToTool,
                                                 onImportMesh = startImportMesh,
-                                                syncStatus = uiState.syncStatus,
-                                                onSaveNow = { viewModel.saveNow() },
-                                                localSceneTransfer = if (!isCloudMode) {
-                                                    LocalSceneTransfer(
-                                                        name = uiState.projectName,
-                                                        shadingMode = uiState.shadingMode,
-                                                        matcapPreset = uiState.matcapPreset,
-                                                        gridSnap = uiState.gridSnap,
-                                                        orthographic = uiState.camera.orthographic,
-                                                        objects = uiState.objects,
-                                                    )
-                                                } else null,
-                                                onPendingCloudTransferChanged = onPendingCloudTransferChanged,
                                             )
                                             else -> Unit
                                         }
@@ -1729,47 +1649,6 @@ fun CadViewportScreen(
                 }
             }
         }
-    }
-
-    if (uiState.showOnboarding) {
-        OnboardingCoachDialog(onDismiss = viewModel::dismissOnboardingCoach)
-    }
-
-    if (showSyncStatusDialog) {
-        SyncStatusDialog(
-            syncStatus = uiState.syncStatus,
-            isCloudMode = isCloudMode,
-            onRetry = {
-                showSyncStatusDialog = false
-                viewModel.retrySync()
-            },
-            onOpenCloud = {
-                showSyncStatusDialog = false
-                openStudioTab(StudioSubTab.CLOUD, ActiveFrostPopover.CLOUD)
-            },
-            onDismiss = { showSyncStatusDialog = false },
-        )
-    }
-
-    uiState.importPreview?.let { preview ->
-        ImportPreviewDialog(
-            preview = preview,
-            onConfirm = viewModel::confirmImportPreview,
-            onDismiss = viewModel::dismissImportPreview,
-        )
-    }
-
-    completedExport?.let { artifact ->
-        ExportCompletionSheet(
-            completed = artifact,
-            onOpen = { openCompletedExport(artifact) },
-            onShare = { shareExportUri(artifact.uri, artifact.format) },
-            onExportAnother = {
-                completedExport = null
-                openStudioTab(StudioSubTab.EXPORT, ActiveFrostPopover.EXPORT)
-            },
-            onDismiss = { completedExport = null },
-        )
     }
 
     if (showRenameProject) {
