@@ -70,6 +70,7 @@ import com.example.data.CadProjectRepository
 import com.example.data.CadProjectStore
 import com.example.data.CloudSyncConflict
 import com.example.data.FeatureOpKind
+import com.example.data.ImportPreview
 import com.example.data.LocalCadDraft
 import com.example.data.LocalCadProjectStore
 import com.example.data.LocalDraftStore
@@ -236,6 +237,7 @@ data class CadEditorUiState(
     val sketchTextDraft: String = "FORMIA",
     val sketchTextSizeMm: Float = 16f,
     val showOnboarding: Boolean = false,
+    val importPreview: ImportPreview? = null,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
     val syncStatus: CloudSyncStatus = CloudSyncStatus.LOADING,
@@ -263,6 +265,11 @@ data class CadEditorUiState(
 
     val activeSketchFrame: SketchPlaneFrame
         get() = customSketchPlaneFrame ?: SketchPlaneFrame.fromSketchPlane(sketchPlane)
+
+    val hasUnsavedChanges: Boolean
+        get() = syncStatus == CloudSyncStatus.DIRTY ||
+            syncStatus == CloudSyncStatus.SAVING ||
+            syncStatus == CloudSyncStatus.ERROR
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -353,7 +360,7 @@ class CadEditorViewModel(
         val prefs = activeOnboardingPrefs ?: return
         onboardingAutoCheckDone = true
         if (!prefs.hasSeenOnboarding()) {
-            prefs.markOnboardingSeen()
+            // Mark the guide as seen only when the user finishes or skips it.
             _uiState.update { it.copy(showOnboarding = true) }
         }
     }
@@ -4707,7 +4714,7 @@ class CadEditorViewModel(
     fun importMeshFromBytes(fileName: String, bytes: ByteArray) {
         val state = _uiState.value
         if (state.isBooleanRunning) return
-        _uiState.update { it.copy(isBooleanRunning = true) }
+        _uiState.update { it.copy(isBooleanRunning = true, importPreview = null) }
         viewModelScope.launch {
             val objId = "imp_${System.currentTimeMillis()}"
             val outcome = withContext(Dispatchers.Default) {
@@ -4730,6 +4737,60 @@ class CadEditorViewModel(
                 toast = "Imported ${result.formatLabel}: ${result.triangleCount}△ ($status)",
             )
         }
+    }
+
+    /** Parses a mesh and shows a confirmation preview. The scene is unchanged until confirmed. */
+    fun previewImportFromBytes(fileName: String, bytes: ByteArray) {
+        val state = _uiState.value
+        if (state.isBooleanRunning) return
+        _uiState.update { it.copy(isBooleanRunning = true, importPreview = null) }
+        viewModelScope.launch {
+            val objId = "imp_${System.currentTimeMillis()}"
+            val outcome = withContext(Dispatchers.Default) {
+                MeshImporter.importFromBytes(
+                    fileName = fileName,
+                    bytes = bytes,
+                    objId = objId,
+                )
+            }
+            if (outcome is KernelOpOutcome.Failure) {
+                _uiState.update { it.copy(isBooleanRunning = false, importPreview = null) }
+                showMessage("Import failed: ${outcome.reason}")
+                return@launch
+            }
+            val result = (outcome as KernelOpOutcome.Success).value
+            _uiState.update {
+                it.copy(
+                    isBooleanRunning = false,
+                    importPreview = ImportPreview(
+                        fileName = fileName,
+                        sizeBytes = bytes.size,
+                        formatLabel = result.formatLabel,
+                        triangleCount = result.triangleCount,
+                        vertexCount = result.vertexCount,
+                        isWatertight = result.isWatertight,
+                        descriptor = result.descriptor,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun confirmImportPreview() {
+        val state = _uiState.value
+        val preview = state.importPreview ?: return
+        if (state.isBooleanRunning) return
+        val status = if (preview.isWatertight) "solid" else "open"
+        _uiState.update { it.copy(importPreview = null) }
+        commitObjectsChange(
+            newObjects = state.objects + preview.descriptor,
+            newSelectedIds = listOf(preview.descriptor.objId),
+            toast = "Imported ${preview.formatLabel}: ${preview.triangleCount}△ ($status)",
+        )
+    }
+
+    fun dismissImportPreview() {
+        _uiState.update { it.copy(importPreview = null) }
     }
 
     fun generateExportBytes(format: ExportFormat): ByteArray {
