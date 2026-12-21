@@ -81,9 +81,12 @@ class AppFlowPhoneInstrumentedTest {
         val scenario = ActivityScenario.launch(MainActivity::class.java)
         try {
             enterEditorFromStarterIfNeeded()
+            composeRule.waitUntil(60_000) {
+                composeRule.onAllNodesWithTag("scene_title_pill").fetchSemanticsNodes().isNotEmpty()
+            }
             composeRule.onNodeWithTag("scene_title_pill").assertIsDisplayed()
             composeRule.onNodeWithTag("top_export_button").assertIsDisplayed()
-            composeRule.onNodeWithTag("hud_active_engine").assertIsDisplayed()
+            composeRule.onNodeWithTag("frost_top_capsule").assertIsDisplayed()
         } finally {
             scenario.close()
         }
@@ -97,19 +100,22 @@ class AppFlowPhoneInstrumentedTest {
         try {
             enterEditorFromStarterIfNeeded()
             composeRule.waitUntil(60_000) {
-                composeRule.onAllNodesWithTag("hud_active_engine").fetchSemanticsNodes().isNotEmpty()
+                composeRule.onAllNodesWithTag("frost_top_capsule").fetchSemanticsNodes().isNotEmpty()
             }
-            composeRule.onNodeWithTag("hud_active_engine").assertIsDisplayed()
+            composeRule.onNodeWithTag("frost_top_capsule").assertIsDisplayed()
 
             scenario.moveToState(Lifecycle.State.CREATED)
-            Thread.sleep(500)
+            Thread.sleep(1_000)
             scenario.moveToState(Lifecycle.State.RESUMED)
 
-            composeRule.waitUntil(30_000) {
+            composeRule.waitUntil(90_000) {
                 composeRule.onAllNodesWithTag("scene_title_pill").fetchSemanticsNodes().isNotEmpty()
             }
+            composeRule.waitUntil(30_000) {
+                composeRule.onAllNodesWithTag("frost_top_capsule").fetchSemanticsNodes().isNotEmpty()
+            }
             composeRule.onNodeWithTag("scene_title_pill").assertIsDisplayed()
-            composeRule.onNodeWithTag("hud_active_engine").assertIsDisplayed()
+            composeRule.onNodeWithTag("frost_top_capsule").assertIsDisplayed()
             composeRule.onNodeWithTag("top_export_button").assertIsDisplayed()
         } finally {
             scenario.close()

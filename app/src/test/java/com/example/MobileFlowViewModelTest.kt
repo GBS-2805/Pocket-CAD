@@ -222,6 +222,90 @@ class MobileFlowViewModelTest {
     }
 
     @Test
+    fun cadEditor_saveNowLocalReportsSavedForSignOutGuard() = runBlocking {
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+        val tempDir = Files.createTempDirectory("formia_signout_guard_save_test").toFile()
+        try {
+            val draftStore = LocalDraftStore(File(tempDir, "drafts"))
+            val store = LocalCadProjectStore(draftStore)
+            val userId = LocalCadProjectStore.LOCAL_USER_ID
+            val box = CadObjectDescriptor(objId = "box_1", name = "Box", kind = CadKind.BOX)
+            val projectId = store.createProject(
+                userId = userId,
+                name = "Sign-out Guard Test",
+                objects = listOf(box),
+            ).getOrThrow()
+            val vm = CadEditorViewModel(
+                repository = store,
+                currentUserId = userId,
+                projectId = projectId,
+                localDraftStore = draftStore,
+                onboardingPreferences = seenOnboarding,
+            )
+            withTimeout(5_000L) {
+                while (vm.uiState.value.isLoading) delay(15L)
+            }
+            assertEquals(CloudSyncStatus.LOCAL_SAVED, vm.uiState.value.syncStatus)
+
+            vm.saveNow(showToast = true)
+            withTimeout(5_000L) {
+                while (vm.uiState.value.syncStatus == CloudSyncStatus.SAVING) delay(15L)
+            }
+            assertEquals(
+                "Sign-out guard waits for a saved result before proceeding",
+                CloudSyncStatus.LOCAL_SAVED,
+                vm.uiState.value.syncStatus,
+            )
+        } finally {
+            tempDir.deleteRecursively()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun projectsViewModel_signInUploadChoiceKeepsLocalDraft() = runBlocking {
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+        val tempDir = Files.createTempDirectory("formia_signin_choice_test").toFile()
+        try {
+            val draftStore = LocalDraftStore(File(tempDir, "drafts"))
+            val localStore = LocalCadProjectStore(draftStore)
+            val localUserId = LocalCadProjectStore.LOCAL_USER_ID
+            val cloudUserId = "cloud_user_1"
+            val box = CadObjectDescriptor(objId = "local_box", name = "Local Box", kind = CadKind.BOX)
+            val localProjectId = localStore.createProject(
+                userId = localUserId,
+                name = "Choice Scene",
+                objects = listOf(box),
+            ).getOrThrow()
+
+            val cloudStore = LocalCadProjectStore(draftStore)
+            val projectsViewModel = ProjectsViewModel(
+                repository = cloudStore,
+                currentUserId = cloudUserId,
+                localDraftStore = draftStore,
+            )
+            // "Upload this scene" choice: transfer the local scene to cloud.
+            val transfer = LocalSceneTransfer(
+                name = "Choice Scene",
+                shadingMode = com.example.data.ShadingMode.MATCAP,
+                matcapPreset = com.example.data.MatcapPreset.BRASS,
+                gridSnap = true,
+                orthographic = false,
+                objects = listOf(box),
+            )
+            var result: Result<String>? = null
+            projectsViewModel.importLocalScene(transfer) { result = it }
+            withTimeout(5_000L) { while (result == null) delay(15L) }
+            assertTrue(result!!.isSuccess)
+            // "Start in cloud" choice: no transfer, local draft untouched.
+            assertNotNull(draftStore.loadDraft(localUserId, localProjectId))
+        } finally {
+            tempDir.deleteRecursively()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
     fun cadEditorUiState_marksDirtySavingAndErrorAsUnsaved() {
         assertFalse(CadEditorUiState(syncStatus = CloudSyncStatus.SYNCED).hasUnsavedChanges)
         assertFalse(CadEditorUiState(syncStatus = CloudSyncStatus.LOCAL_SAVED).hasUnsavedChanges)

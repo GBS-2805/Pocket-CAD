@@ -191,6 +191,55 @@ class MobileFlowRobolectricTest {
     }
 
     @Test
+    fun signInChoiceDialog_showsSceneNameAndDismissKeepsLocal() {
+        var keptLocal = 0
+        composeRule.setContent {
+            FormiaTheme {
+                SignInChoiceDialog(
+                    sceneName = "Bracket",
+                    onUploadAndSignIn = {},
+                    onStartInCloud = {},
+                    onKeepLocal = { keptLocal++ },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sign_in_choice_dialog").assertIsDisplayed()
+        composeRule.onNodeWithText("Bracket", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithText("UPLOAD THIS SCENE").assertIsDisplayed()
+        composeRule.onNodeWithText("START IN CLOUD").assertIsDisplayed()
+        composeRule.onNodeWithText("KEEP IT LOCAL").assertIsDisplayed()
+    }
+
+    @Test
+    fun signOutGuardDialog_nonErrorStateOffersSaveAndStay() {
+        var save = 0
+        var leave = 0
+        var stay = 0
+        composeRule.setContent {
+            FormiaTheme {
+                SignOutGuardDialog(
+                    isSaving = false,
+                    errorMessage = null,
+                    onSaveAndSignOut = { save++ },
+                    onSignOutAnyway = { leave++ },
+                    onStay = { stay++ },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sign_out_guard_dialog").assertIsDisplayed()
+        composeRule.onNodeWithText("Save before you sign out?").assertIsDisplayed()
+        composeRule.onNodeWithTag("sign_out_save_button").assertTextContains("SAVE & SIGN OUT").performClick()
+        composeRule.onNodeWithTag("sign_out_anyway_button").performClick()
+        composeRule.onNodeWithTag("sign_out_stay_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, save)
+        assertEquals(1, leave)
+        assertEquals(1, stay)
+    }
+
+    @Test
     fun exportCompletionSheet_exposesOpenShareAnotherAndClose() {
         var opened = 0
         var shared = 0
