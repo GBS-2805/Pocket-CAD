@@ -66,6 +66,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -141,6 +143,7 @@ fun FrostTopCapsule(
     onRenameClick: () -> Unit,
     onToggleExport: () -> Unit,
     onToggleMenu: () -> Unit,
+    onSyncClick: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalFormiaPalette.current
@@ -200,7 +203,11 @@ fun FrostTopCapsule(
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(CircleShape)
+                    .clickable(onClick = onSyncClick)
                     .padding(horizontal = 2.dp)
+                    .semantics { contentDescription = "Save status: ${syncStatus.label}" }
                     .testTag("cloud_sync_status_button"),
             ) {
                 FrostStatusLedDot(color = ledColor, size = 8.dp)

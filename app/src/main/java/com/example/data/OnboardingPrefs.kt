@@ -31,6 +31,27 @@ interface StudioThemePreferences {
     fun setDarkStudio(enabled: Boolean)
 }
 
+/** Remembers the last opened scene for each workspace and user. */
+class SharedPrefsLastProjectPreferences(
+    context: Context,
+) {
+    private val prefs = context.applicationContext
+        .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun getLastProjectId(workspaceKey: String): String? =
+        prefs.getString(lastProjectKey(workspaceKey), null)?.takeIf { it.isNotBlank() }
+
+    fun setLastProjectId(workspaceKey: String, projectId: String) {
+        prefs.edit().putString(lastProjectKey(workspaceKey), projectId).apply()
+    }
+
+    private fun lastProjectKey(workspaceKey: String): String = "last_project_$workspaceKey"
+
+    private companion object {
+        const val PREFS_NAME = "formia_studio_prefs"
+    }
+}
+
 class SharedPrefsStudioThemePreferences(
     context: Context,
 ) : StudioThemePreferences {
