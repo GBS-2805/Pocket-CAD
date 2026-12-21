@@ -165,6 +165,13 @@ object IndustrialModifiers {
         val idxs = welded.indices
         val verts = welded.vertices
 
+        fun normalKey(n: Vec3): String {
+            fun q(v: Float) = kotlin.math.round(v * 10000f).toInt()
+            return "${q(n.x)}|${q(n.y)}|${q(n.z)}"
+        }
+        val seenNormals = Array(vertCount) { HashSet<String>() }
+        val uniqueNormals = Array(vertCount) { ArrayList<Vec3>() }
+
         var t = 0
         while (t + 2 < idxs.size) {
             val i0 = idxs[t]
@@ -174,19 +181,39 @@ object IndustrialModifiers {
             val b = Vec3(verts[i1 * 3], verts[i1 * 3 + 1], verts[i1 * 3 + 2])
             val c = Vec3(verts[i2 * 3], verts[i2 * 3 + 1], verts[i2 * 3 + 2])
             val n = (b - a).cross(c - a).normalized()
-            sumNx[i0] += n.x; sumNy[i0] += n.y; sumNz[i0] += n.z
-            sumNx[i1] += n.x; sumNy[i1] += n.y; sumNz[i1] += n.z
-            sumNx[i2] += n.x; sumNy[i2] += n.y; sumNz[i2] += n.z
+            val key = normalKey(n)
+            for (idx in intArrayOf(i0, i1, i2)) {
+                if (seenNormals[idx].add(key)) {
+                    sumNx[idx] += n.x; sumNy[idx] += n.y; sumNz[idx] += n.z
+                    uniqueNormals[idx].add(n)
+                }
+            }
             t += 3
+        }
+
+        val dirs = Array(vertCount) { i ->
+            val n = Vec3(sumNx[i].toFloat(), sumNy[i].toFloat(), sumNz[i].toFloat())
+            if (n.lengthSquared() > 1e-8f) n.normalized() else Vec3(0f, 0f, 0f)
+        }
+        // Scale each vertex offset by 1 / min(dot(averageNormal, faceNormal)) so every
+        // adjacent face moves inward by safeWall, matching the Node/WebView kernel.
+        val minDot = FloatArray(vertCount) { Float.POSITIVE_INFINITY }
+        for (i in 0 until vertCount) {
+            if (dirs[i].lengthSquared() > 1e-8f) {
+                for (n in uniqueNormals[i]) {
+                    val dot = dirs[i].dot(n)
+                    if (dot < minDot[i]) minDot[i] = dot
+                }
+            }
         }
 
         val insetPts = ArrayList<Vec3>(vertCount)
         for (i in 0 until vertCount) {
             val p = Vec3(verts[i * 3], verts[i * 3 + 1], verts[i * 3 + 2])
-            val n = Vec3(sumNx[i].toFloat(), sumNy[i].toFloat(), sumNz[i].toFloat())
-            val len = n.length()
-            val shifted = if (len > 1e-4f) {
-                p - (n / len) * safeWall
+            val dir = dirs[i]
+            val dot = minDot[i]
+            val shifted = if (dir.lengthSquared() > 1e-8f && dot > 0.05f) {
+                p - dir * (safeWall / dot)
             } else {
                 val center = mesh.center
                 center + (p - center) * 0.7f

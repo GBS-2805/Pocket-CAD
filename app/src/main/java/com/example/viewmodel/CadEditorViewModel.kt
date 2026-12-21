@@ -307,6 +307,8 @@ class CadEditorViewModel(
     private var lastTapTimeMs: Long = 0L
     private var manifoldKernel: HybridManifoldGeometryKernel? = null
     private var geometryKernel: GeometryKernel = KotlinDeterministicKernel
+    private val _activeEngineName = MutableStateFlow(geometryKernel.engineName)
+    val activeEngineName: StateFlow<String> = _activeEngineName.asStateFlow()
 
     init {
         startLiveCloudSync()
@@ -321,11 +323,17 @@ class CadEditorViewModel(
             activeOnboardingPrefs = SharedPrefsOnboardingPreferences(appContext)
         }
         if (manifoldKernel == null) {
-            val kernel = WebViewManifoldKernel.create(appContext)
+            val kernel = WebViewManifoldKernel.create(appContext) { syncActiveEngineName() }
             manifoldKernel = kernel
             geometryKernel = kernel
+            kernel.prewarm()
         }
+        syncActiveEngineName()
         maybeAutoShowOnboarding()
+    }
+
+    private fun syncActiveEngineName() {
+        _activeEngineName.value = geometryKernel.engineName
     }
 
     fun showOnboardingCoach(show: Boolean) {

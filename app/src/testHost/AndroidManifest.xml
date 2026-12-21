@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Used only when building the release-test variant (-Pformia.testBuildType=release),
+     so the production manifest removal overlay is not applied. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" />

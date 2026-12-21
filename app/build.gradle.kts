@@ -11,6 +11,8 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
+val formiaTestBuildType = (project.findProperty("formia.testBuildType") as String?) ?: "debug"
+
 android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
@@ -24,6 +26,10 @@ android {
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
+
+  // CI can run the instrumented suite against the minified release build with
+  // -Pformia.testBuildType=release. The default stays debug for local runs.
+  testBuildType = formiaTestBuildType
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
   // and updating Android apps in AI Studio.
@@ -46,8 +52,16 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
-      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+      isMinifyEnabled = true
+      isShrinkResources = true
+      val releaseProguardFiles = mutableListOf<Any>(
+        getDefaultProguardFile("proguard-android-optimize.txt"),
+        "proguard-rules.pro",
+      )
+      if (formiaTestBuildType == "release") {
+        releaseProguardFiles += "proguard-rules-instrumentation.pro"
+      }
+      proguardFiles(*releaseProguardFiles.toTypedArray())
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("release")
@@ -67,6 +81,23 @@ android {
     buildConfig = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
+  sourceSets {
+    if (formiaTestBuildType == "release") {
+      // Release instrumentation needs the debug-only test host activity and its
+      // manifest entry. Production release builds remove the activity through
+      // src/release/AndroidManifest.xml and do not compile src/debug/java.
+      getByName("release") {
+        java.srcDir("src/debug/java")
+        kotlin.srcDir("src/debug/java")
+        manifest.srcFile("src/testHost/AndroidManifest.xml")
+      }
+    }
+    getByName("androidTest") {
+      // Package the shared kernel fixtures into the instrumentation APK so device
+      // tests compare WebView output against the same Node/JVM expectations.
+      assets.srcDir(rootProject.file("test-fixtures"))
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
@@ -165,24 +196,38 @@ abstract class VerifyKernelAssetsInApkTask : org.gradle.api.DefaultTask() {
   @get:org.gradle.api.tasks.Input
   abstract val requiredAssets: org.gradle.api.provider.ListProperty<String>
 
+  @get:org.gradle.api.tasks.Input
+  abstract val assetPathPrefix: org.gradle.api.provider.Property<String>
+
   @org.gradle.api.tasks.TaskAction
   fun verify() {
     val apk = apkFile.get().asFile
-    check(apk.isFile) { "Missing debug APK at ${apk.absolutePath}" }
+    check(apk.isFile) { "Missing archive at ${apk.absolutePath}" }
     val assetsRoot = assetsDir.get().asFile
+    val prefix = assetPathPrefix.get()
     ZipFile(apk).use { zip ->
       for (name in requiredAssets.get()) {
-        val entry = zip.getEntry("assets/kernel/$name")
-          ?: error("Debug APK is missing assets/kernel/$name")
+        val entryPath = "$prefix$name"
+        val entry = zip.getEntry(entryPath)
+          ?: error("${apk.name} is missing $entryPath")
         val packaged = zip.getInputStream(entry).use { it.readBytes() }
         val source = File(assetsRoot, name).readBytes()
         check(packaged.contentEquals(source)) {
-          "Packaged assets/kernel/$name does not match the source file"
+          "Packaged $entryPath does not match the source file"
         }
       }
     }
   }
 }
+
+val kernelAssetNames = listOf(
+  "bridge.html",
+  "kernel_rpc.js",
+  "manifold.js",
+  "manifold.wasm",
+  "LICENSE",
+  "kernel-manifest.json",
+)
 
 val verifyKernelAssetsInDebugApk = tasks.register<VerifyKernelAssetsInApkTask>("verifyKernelAssetsInDebugApk") {
   group = "verification"
@@ -190,16 +235,74 @@ val verifyKernelAssetsInDebugApk = tasks.register<VerifyKernelAssetsInApkTask>("
   dependsOn("assembleDebug")
   apkFile.set(layout.buildDirectory.file("outputs/apk/debug/app-debug.apk"))
   assetsDir.set(layout.projectDirectory.dir("src/main/assets/kernel"))
-  requiredAssets.set(
-    listOf(
-      "bridge.html",
-      "kernel_rpc.js",
-      "manifold.js",
-      "manifold.wasm",
-      "LICENSE",
-      "kernel-manifest.json",
-    ),
-  )
+  requiredAssets.set(kernelAssetNames)
+  assetPathPrefix.set("assets/kernel/")
+}
+
+val verifyKernelAssetsInReleaseApk = tasks.register<VerifyKernelAssetsInApkTask>("verifyKernelAssetsInReleaseApk") {
+  group = "verification"
+  description = "Verifies that the minified release APK contains the bundled Manifold kernel assets and manifest."
+  dependsOn("assembleRelease")
+  apkFile.set(layout.buildDirectory.file("outputs/apk/release/app-release.apk"))
+  assetsDir.set(layout.projectDirectory.dir("src/main/assets/kernel"))
+  requiredAssets.set(kernelAssetNames)
+  assetPathPrefix.set("assets/kernel/")
+}
+
+val verifyKernelAssetsInReleaseAab = tasks.register<VerifyKernelAssetsInApkTask>("verifyKernelAssetsInReleaseAab") {
+  group = "verification"
+  description = "Verifies that the release Android App Bundle contains the bundled Manifold kernel assets and manifest."
+  dependsOn("bundleRelease")
+  apkFile.set(layout.buildDirectory.file("outputs/bundle/release/app-release.aab"))
+  assetsDir.set(layout.projectDirectory.dir("src/main/assets/kernel"))
+  requiredAssets.set(kernelAssetNames)
+  assetPathPrefix.set("base/assets/kernel/")
+}
+
+abstract class VerifyProductionReleaseApkTask : org.gradle.api.DefaultTask() {
+  @get:org.gradle.api.tasks.InputFile
+  abstract val apkFile: org.gradle.api.file.RegularFileProperty
+
+  @get:org.gradle.api.tasks.Input
+  abstract val forbiddenClassDescriptors: org.gradle.api.provider.ListProperty<String>
+
+  @org.gradle.api.tasks.TaskAction
+  fun verify() {
+    val apk = apkFile.get().asFile
+    check(apk.isFile) { "Missing archive at ${apk.absolutePath}" }
+    val forbidden = forbiddenClassDescriptors.get()
+    ZipFile(apk).use { zip ->
+      val dexEntries = zip.entries().asSequence().filter { it.name.matches(Regex("classes\\d*\\.dex")) }.toList()
+      check(dexEntries.isNotEmpty()) { "${apk.name} has no dex files" }
+      for (entry in dexEntries) {
+        val text = zip.getInputStream(entry).use { bytes -> String(bytes.readBytes(), Charsets.ISO_8859_1) }
+        for (descriptor in forbidden) {
+          check(!text.contains(descriptor)) {
+            "${apk.name} ${entry.name} must not contain test-only class $descriptor"
+          }
+        }
+      }
+      val manifestEntry = zip.getEntry("AndroidManifest.xml")
+      check(manifestEntry != null) { "${apk.name} has no AndroidManifest.xml" }
+      val manifestBytes = zip.getInputStream(manifestEntry).use { it.readBytes() }
+      val manifestUtf16 = String(manifestBytes, Charsets.UTF_16LE)
+      val manifestUtf8 = String(manifestBytes, Charsets.ISO_8859_1)
+      for (descriptor in forbidden) {
+        val className = descriptor.removePrefix("L").removeSuffix(";").replace('/', '.')
+        check(!manifestUtf16.contains(className) && !manifestUtf8.contains(className)) {
+          "${apk.name} AndroidManifest.xml must not reference test-only class $className"
+        }
+      }
+    }
+  }
+}
+
+val verifyProductionReleaseApk = tasks.register<VerifyProductionReleaseApkTask>("verifyProductionReleaseApk") {
+  group = "verification"
+  description = "Verifies that the production release APK excludes the instrumentation test host activity."
+  dependsOn("assembleRelease")
+  apkFile.set(layout.buildDirectory.file("outputs/apk/release/app-release.apk"))
+  forbiddenClassDescriptors.set(listOf("Lcom/example/AppFlowTestHostActivity;"))
 }
 
 // Some unused dependencies are commented out below instead of being removed.

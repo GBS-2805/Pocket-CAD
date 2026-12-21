@@ -23,6 +23,11 @@
             </intent-filter>
         </activity>
 
+        <!-- Test-only host; removed from production release by src/release/AndroidManifest.xml. -->
+        <activity
+            android:name=".AppFlowTestHostActivity"
+            android:exported="false" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

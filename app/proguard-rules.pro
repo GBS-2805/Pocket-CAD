@@ -5,12 +5,16 @@
 # For more details, see
 #   http://developer.android.com/guide/developing/tools/proguard.html
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# WebView calls these methods by name from JavaScript. R8 must keep both the
+# class and the @JavascriptInterface method names in the release build.
+-keepattributes RuntimeVisibleAnnotations
+-keep class com.example.cad.WebViewManifoldTransport$KernelJsCallback { *; }
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+
+# Test-only keep rules live in proguard-rules-instrumentation.pro and are applied
+# only when -Pformia.testBuildType=release runs release instrumentation tests.
 
 # Uncomment this to preserve the line number information for
 # debugging stack traces.
