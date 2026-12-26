@@ -9,3 +9,14 @@ Every phase of every plan in this project loads the matching skills before work 
 - Writing or updating docs, plans and AGENTS.md: documentation. Commits and branches: git-workflow. Reviewing a change: review. Web views, pages or previews: ui-craft, frontend-design.
 - Animation, motion or 3D: motion, threejs. Images, icons, covers, previews: image-generation.
 - End the phase report by naming which skills were used and what each changed in the work. A phase that loaded no skill must say why none applied.
+
+## Work smart
+Before any job, take a minute to analyze it:
+- Say the goal in one line, and what "done" looks like.
+- Check what already exists first: code, docs, tools, past work. Reuse it. Never rebuild what is there.
+- List the steps. Say which step needs the one before it, and which steps do not touch and can run together.
+- Pick the shortest path. Fix the cause, use the smallest change that finishes the job.
+- Do read-only checks before any edit. Run the one check that proves the result, then the full tests once at the end.
+- Do the same kind of step in one pass. Do not repeat a check that already passed unless a file changed.
+- If the same fix fails twice, stop. Say what blocks it.
+- End with: what is done, what is next, and what needs the user's choice.
